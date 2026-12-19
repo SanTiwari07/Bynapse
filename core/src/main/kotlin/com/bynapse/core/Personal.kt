@@ -1,0 +1,230 @@
+package com.bynapse.core
+
+data class PersonalResult(
+    val answer: String,
+    val changes: List<Change> = emptyList(),
+    val evidence: List<String> = emptyList(),
+)
+
+/** Replay only explicit user actions. OCR and camera observations are never interpreted as commands. */
+object Personal {
+    private val aliases = mapOf(
+        "key" to "keys", "chabi" to "keys", "chaabi" to "keys", "chabhi" to "keys", "chaabhi" to "keys",
+        "चाबी" to "keys", "चाभी" to "keys", "चाबियां" to "keys", "चाबियाँ" to "keys",
+        "mobile" to "phone", "cellphone" to "phone", "mobile phone" to "phone", "cell phone" to "phone",
+        "smartphone" to "phone", "फोन" to "phone", "फ़ोन" to "phone", "मोबाइल" to "phone",
+        "बटुआ" to "wallet", "batua" to "wallet", "वॉलेट" to "wallet", "वालेट" to "wallet",
+        "लैपटॉप" to "laptop", "चार्जर" to "charger", "बैग" to "bag", "बोतल" to "bottle",
+        "पासपोर्ट" to "passport", "चश्मा" to "glasses", "chashma" to "glasses",
+    )
+    private val space = Regex("""\s+""")
+    private val determiner = Regex("^(?:my|the|a|an|mera|meri|mere|apna|apni|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) ")
+    fun canonical(item: String): String {
+        val name = SpokenDigits.normalize(item).trim(' ', ',', '.', '?', '!', '।').replace(space, " ").replaceFirst(determiner, "")
+        return aliases[name] ?: name
+    }
+
+    private data class Record(val change: Change, val id: String)
+    private class State(events: List<Event>) {
+        val places = linkedMapOf<String, Record>()
+        val bag = linkedMapOf<String, Record>()
+        init {
+            for (event in events) {
+                if (event.isPrivate || (event.kind != "object" && event.kind != "packing")) continue
+                for (change in event.changes) {
+                    val item = canonical(change.item)
+                    val record = Record(change, event.id)
+                    when (change.action) {
+                        "place", "give", "clear" -> places[item] = record
+                        "add" -> bag.putIfAbsent(item, record)
+                        "pack", "unpack" -> bag[item] = record
+                        "remove" -> bag.remove(item)
+                        "reset" -> bag.clear()
+                    }
+                }
+            }
+        }
+    }
+    fun packing(events: List<Event>): Map<String, Boolean> =
+        State(events).bag.mapValues { it.value.change.action == "pack" }
+
+    private val separators = Regex("""\s*,\s*|\s+(?:and|aur|और|&)\s+""")
+    private val known = aliases.values.toSet() + setOf("shoes", "socks", "headphones", "watch", "earbuds", "umbrella")
+    private fun items(text: String, state: State): List<String> =
+        text.replace(Regex(""",\s*(?:and|aur|और) """), ",").split(separators).flatMap {
+            val item = canonical(it)
+            // Voice transcripts often omit every comma.
+            val words = item.split(" ").map(::canonical)
+            if (item !in state.bag && words.all { w -> w in known || w in state.bag }) words else listOf(item)
+        }.filter(String::isNotBlank).distinct()
+
+    private val prefix = Regex("^(?:(?:actually|no|sorry|please|remember(?: that)?|yaad rakhna|yaad rakho|याद रखना|याद रखो|अब|ab)[ ,]+)+")
+    private val possessive = Regex("^(?:my|mera|meri|mere|apna|apni|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) ")
+    private val reset = Regex("(?:(?:start|create|make) (?:a )?new|reset(?: my)?|clear(?: my)?) packing (?:check)?list|nayi packing list.*|नई पैकिंग लिस्ट.*")
+    private val pending = Regex("what(?:'s| is|s)? (?:still )?(?:left|remaining|pending|missing)(?: to pack| on my packing list)?|(?:have i|did i) pack(?:ed)? (?:everything|it all)|what (?:else )?do i (?:still )?need to pack|(?:show me )?my packing list|(?:packing )?(?:kya (?:baaki|baki|bachaa|bacha) hai|sab pack ho gaya)|(?:पैकिंग )?(?:क्या बाकी है|क्या बचा है|सब पैक हो गया)")
+    private val packCheck = Regex("(?:did i pack|have i packed|is) (.+?)(?: packed)?")
+    private const val HINDI_SUBJECT = "(?:(?:maine|मैंने) )?(?:(?:meri|mera|mere|apna|apni|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) )?"
+    private const val PACK = "(?:pack|पैक)"
+    private val bagRules = listOf(
+        "remove" to Regex("(?:remove|delete|take) (.+?) (?:off|from) (?:my |the )?(?:packing )?(?:check)?list"),
+        "unpack" to Regex("(?:i (?:haven't|have not|hadn't|never|didn't|did not|havent|didnt) pack(?:ed)?|i (?:just )?unpacked|unpack) (.+?)(?: yet)?"),
+        "unpack" to Regex("(?:i )?(?:took|removed) (.+?) (?:out|back out|out of my bag|from my bag)"),
+        "unpack" to Regex("(?:i removed|remove) (.+)"),
+        "unpack" to Regex(HINDI_SUBJECT + "(.+?) (?:wapas |vaapas |वापस )?(?:nika+l|निकाल)(?: liya| liye| li| diya| लिया| ली| दिए| दिया)?(?: hai| है)?"),
+        "unpack" to Regex(HINDI_SUBJECT + "(.+?) (?:$PACK (?:nahi|nahin|नहीं)|(?:nahi|nahin|नहीं) $PACK)(?: kiya| kiye| किया| किए)?(?: hai| है)?"),
+        "unpack" to Regex("(.+?) (?:is|are) (?:not|still not) packed(?: yet)?"),
+        "pack" to Regex("(?:i(?:'ve| have| had)? (?:already |just )?packed|packed) (.+)"),
+        "pack" to Regex("(.+?) (?:is |are )?(?:already )?packed"),
+        "pack" to Regex(HINDI_SUBJECT + "(.+?) $PACK (?:kar (?:liya|li|liye|diya|di|diye)|kiya|kiye|ho gaya|कर (?:लिए|लिये|लिया|ली|दिया|दिए)|किया|हो गया)(?: hai| hain| है| हैं)?"),
+        "add" to Regex("(?:i (?:still )?(?:need|have|want) to pack|pack|packing (?:check)?list[:,]?) (.+)"),
+        "add" to Regex("add (.+?) to (?:my |the )?packing (?:check)?list"),
+        "add" to Regex("(?:(?:mujhe|मुझे) )?(.+?) $PACK (?:karna|karni|karne|करना|करनी|करने) (?:hai|hain|है|हैं)"),
+    )
+
+    private const val PREP = "(?:on top of|next to|inside|into|in|under|underneath|on|at|beside|behind|near|by|above|below|with|between|outside|to)"
+    private val reverse = Regex("what (?:did i (?:keep|leave|put|place)|is|was|have i kept) ($PREP .+)")
+    private val where = Regex("(?:where (?:is|are|was|were|did i (?:keep|put|leave|place|move)|have i (?:kept|put|left))|where's|wheres|who has|who did i give) (.+?)(?: to)?")
+    private val hindiWhere = Regex(HINDI_SUBJECT + "(.+?) (?:kaha+n?|kidhar|कहां|कहाँ|किधर|kiske paas|किसके पास)(?: .*)?")
+    private val give = Regex("i (?:gave|handed|lent|passed) (.+?) to (.+)")
+    private val giveHindi = Regex(HINDI_SUBJECT + "(.+?) (.+?) (?:ko|को) (?:de di|de diya|diya|दी|दे दिया|दे दी)(?: hai| है)?")
+    private val remove = Regex("(?:i (?:removed|picked up|took|lost|misplaced)|forget(?: the location of)?) (.+?)(?: from .+| back)?")
+    private val relocation = Regex("i moved (.+?) from .+?(?: to (.+))?")
+    private val negation = Regex("(?:(?:i (?:didn't|did not|never|haven't|have not) (?:keep|put|leave|kept|left|give|gave)) (.+?)|(.+?) (?:isn't|aren't|is not|are not|is no longer|are no longer)) ($PREP .+)")
+    private val placed = Regex("(?:i (?:just |have )?(?:kept|put|left|placed|moved|stored|hid|dropped)|i'm keeping) (.+?) ($PREP .+)")
+    private val located = Regex("(.+?) (?:is|are|was|were|lies) (?:now )?($PREP .+)")
+    private val hindiPlace = Regex(HINDI_SUBJECT + "(.+?) (.+? (?:mein|me|main|par|pe|ke paas|ke neeche|ke niche|ke upar|ke andar|ke bahar|में|पर|के पास|के नीचे|के ऊपर|के अंदर|के बाहर)) (.*)")
+    private val hindiVerb = Regex("(?:(?:nahi|nahin|नहीं) )?(?:(?:rakh|रख) )?(?:rakha|rakhi|rakhe|diya|di|diye|रखा|रखी|रखे|दिया|दी|दिए)?(?: ?(?:hai|hain|tha|thi|the|है|हैं|था|थी|थे))?")
+    private val notItem = Regex("^(?:what|when|why|where|which|who|how|did|have|can|could|is|are|will|do|kya|क्या|i|we|you|it|they|there)(?: |$)")
+    private val abstract = Regex("(?:^| )(?:meeting|appointment|birthday|flight|train|interview|weather|match|class|name|allergy|allergies|मीटिंग|मौसम)(?: |$)")
+
+    private val cue = Regex("""(?:^| )(?:pack|packed|packing|unpack|unpacked|पैक|पैकिंग|rakha|rakhi|rakhe|रखा|रखी|रखे|nikaal|nikal|निकाल|i (?:have |just )?(?:put|kept|left|placed|moved|gave|lent|handed|lost|misplaced|hid|removed)|where (?:is|are|was|were) my|who has my|where did i (?:keep|put|leave)|where's my)(?: |$)""")
+    private val personalItem = Regex("""(?:^| )(?:my|mera|meri|mere|apni|apna|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) (.+)""")
+    private val position = Regex("""(?:^| )(?:is|are|was|were|lies) (?:now |not )?$PREP | (?:mein|me|par|pe|paas|neeche|upar|andar|में|पर|पास|नीचे|ऊपर|अंदर|कहाँ|कहां|kahan|kidhar)(?: |$)""")
+
+    /** Fallback for malformed or mixed commands that still need to stay off the network. */
+    fun isPersonal(text: String): Boolean {
+        val s = SpokenDigits.tokens(text.replace("'", "").replace("’", "")).joinToString(" ")
+        if (cue.containsMatchIn(s)) return true
+        val subject = personalItem.find(s)?.groupValues?.get(1) ?: return false
+        return position.containsMatchIn(subject) && !abstract.containsMatchIn(subject.substringBefore(" is ").substringBefore(" at "))
+    }
+
+    fun parse(text: String, events: List<Event>): PersonalResult? {
+        val raw = SpokenDigits.normalize(text).replace('’', '\'').trim(' ', '.', '?', '!', '।').replace(space, " ")
+        val s = raw.replaceFirst(prefix, "")
+        val state = State(events)
+        val hindi = Language.of(text)
+        fun say(en: String, hi: String, mixed: String) = when (hindi) {
+            Language.ENGLISH -> en
+            Language.HINDI -> hi
+            Language.HINGLISH -> mixed
+        }
+        val unknown = say("I don't know.", "मुझे नहीं पता।", "Mujhe nahi pata.")
+        fun answer(value: String, ids: List<String> = emptyList()) = PersonalResult(value, evidence = ids.distinct())
+        fun location(item: String, record: Record): String {
+            val value = record.change.value
+            val verb = if (item.endsWith("s")) "are" else "is"
+            return when (record.change.action) {
+                "give" -> say("You gave your $item to $value.", "आपने $item $value को दिया था।", "Aapne $item $value ko diya tha.")
+                else -> say("Your $item $verb $value.", "आपका $item $value है।", "Aapka $item $value hai.")
+            }
+        }
+
+        reverse.matchEntire(s)?.let { match ->
+            fun key(place: String) = place.replace(Regex(" (?:the|my|a) "), " ")
+            val found = state.places.filterValues { it.change.action == "place" && key(it.change.value) == key(match.groupValues[1]) }
+            if (found.isEmpty() && !s.contains(" i ") && !s.contains(" my ")) return null
+            return if (found.isEmpty()) answer(unknown)
+            else answer("You kept your ${found.keys.joinToString()} ${match.groupValues[1]}.", found.values.map { it.id })
+        }
+        (where.matchEntire(s) ?: hindiWhere.matchEntire(s))?.let { match ->
+            val item = canonical(match.groupValues[1])
+            if (abstract.containsMatchIn(item)) return null
+            if (item !in known && item !in state.places && item !in state.bag &&
+                !personalItem.containsMatchIn(s) && !s.contains(" i ") && !s.startsWith("maine ") && !s.startsWith("मैंने ")) return null
+            val record = state.places[item] ?: return answer(unknown)
+            val unsupported = record.change.action == "clear" || (s.startsWith("who ") && record.change.action != "give")
+            return answer(if (unsupported) unknown else location(item, record), listOf(record.id))
+        }
+        val bag = state.bag
+        if (reset.matches(s)) return PersonalResult(say("Started a new packing list.", "नई पैकिंग लिस्ट शुरू की।", "Nayi packing list shuru ki."), listOf(Change("", "reset")))
+        if (pending.matches(s)) {
+            if (bag.isEmpty()) return answer(say("Your packing list is empty.", "लिस्ट खाली है।", "List khaali hai."))
+            val left = bag.filterValues { it.change.action != "pack" }.keys
+            val ids = bag.values.map { it.id }.asReversed()
+            if (left.isEmpty()) return answer(say("Everything is packed.", "सब पैक हो गया।", "Sab pack ho gaya."), ids)
+            val names = left.joinToString()
+            val summary = say(if (left.size == 1) "Only your $names is left." else "Still to pack: $names.",
+                "$names पैक करना बाकी है।", "$names pack karna baaki hai.")
+            val linked = left.mapNotNull { item ->
+                state.places[item]?.takeUnless { it.change.action == "clear" }?.let { item to it }
+            }
+            val details = linked.map { (item, record) ->
+                if (left.size == 1 && record.change.action == "place" && hindi == Language.ENGLISH)
+                    "You told me you kept it ${record.change.value}."
+                else location(item, record)
+            }
+            return answer((listOf(summary) + details).joinToString(" "), linked.map { it.second.id } + ids)
+        }
+        if (s.endsWith(" packed") || s.startsWith("did i pack ") || s.startsWith("have i packed ")) {
+            packCheck.matchEntire(s)?.let {
+                val item = canonical(it.groupValues[1])
+                val record = bag[item] ?: return answer(unknown)
+                return answer(if (record.change.action == "pack") "$item is packed." else "$item is still pending.", listOf(record.id))
+            }
+        }
+        for ((action, rule) in bagRules) {
+            val match = rule.matchEntire(s) ?: continue
+            val names = items(match.groupValues[1], state)
+            if (action == "unpack" && !s.contains("pack") && !s.contains("पैक") && names.none { it in bag }) break
+            if (names.isEmpty() || names.any { notItem.containsMatchIn(it) }) return answer(unknown)
+            val changed = names.filter {
+                when (action) {
+                    "add" -> it !in bag
+                    "remove" -> it in bag
+                    else -> true
+                }
+            }
+            val ids = names.mapNotNull { bag[it]?.id }.distinct()
+            if (changed.isEmpty()) return answer(if (action == "remove") "I couldn't find that on your packing list." else "Already on your packing list.", ids)
+            val label = when (action) {
+                "add" -> say("Added to packing list", "लिस्ट में जोड़ा", "List mein joda")
+                "remove" -> say("Removed from packing list", "लिस्ट से हटाया", "List se hataya")
+                "pack" -> say("Packed", "पैक हो गया", "Pack ho gaya")
+                else -> say("Still to pack", "बाकी है", "Baaki hai")
+            }
+            return PersonalResult("$label: ${changed.joinToString()}.", changed.map { Change(it, action) }, ids)
+        }
+        if (text.trimEnd().endsWith("?")) return null
+        fun save(name: String, action: String, value: String = ""): PersonalResult? {
+            val item = canonical(name)
+            if (item.isBlank() || notItem.containsMatchIn(item) || abstract.containsMatchIn(item)) return null
+            val ids = listOfNotNull(state.places[item]?.id)
+            val reply = if (action == "clear") say("I no longer know where your $item is.", "अब मुझे $item की जगह नहीं पता।", "Ab mujhe $item ki jagah nahi pata.")
+                else say("I'll remember that.", "याद रख लिया।", "Yaad rakh liya.")
+            return PersonalResult(reply, listOf(Change(item, action, value)), ids)
+        }
+        negation.matchEntire(s)?.let { return save(it.groupValues[1].ifEmpty { it.groupValues[2] }, "clear") }
+        relocation.matchEntire(s)?.let {
+            val (item, dest) = it.destructured
+            return if (dest.isBlank()) save(item, "clear") else save(item, "place", "at $dest")
+        }
+        remove.matchEntire(s)?.let { return save(it.groupValues[1], "clear") }
+        (give.matchEntire(s) ?: giveHindi.matchEntire(s))?.let {
+            return save(it.groupValues[1], "give", it.groupValues[2].replaceFirstChar(Char::titlecase))
+        }
+        (placed.matchEntire(s) ?: located.matchEntire(s))?.let {
+            if (!s.startsWith("i ") && !raw.startsWith("remember ") && !possessive.containsMatchIn(s) &&
+                canonical(it.groupValues[1]) !in known && canonical(it.groupValues[1]) !in state.places) return null
+            val place = it.groupValues[2].replaceFirst(Regex("^to "), "at ").replaceFirst(Regex("^into "), "in ")
+            return save(it.groupValues[1], "place", place)
+        }
+        hindiPlace.matchEntire(s)?.let {
+            val (name, place, verb) = it.destructured
+            if (!hindiVerb.matches(verb)) return null
+            if (verb.startsWith("nahi") || verb.startsWith("नहीं")) return save(name, "clear")
+            return save(name, "place", place)
+        }
+        return null
+    }
+}
