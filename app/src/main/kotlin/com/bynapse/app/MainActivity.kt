@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var cameraMode by mutableStateOf("sign")
     private var duration by mutableIntStateOf(10)
     private var captureAt = 0L
+    private var autoReadSign = false
     private var packingReview = false
     private var scanText by mutableStateOf<String?>(null)
     private var lookLanguage = Language.ENGLISH
@@ -56,7 +57,7 @@ class MainActivity : ComponentActivity() {
         if (!granted && recording.request?.capture == "voice") recording.finish("Microphone access is required to record.")
     }
     private val shareScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (recording.request?.capture != "screen") return@registerForActivityResult
+        if (recording.request?.capture != "screen" || recording.saving || recording.started != 0L) return@registerForActivityResult
         if (result.resultCode != RESULT_OK || result.data == null) {
             recording.finish("Screen sharing cancelled.")
         } else runCatching {
@@ -89,7 +90,7 @@ class MainActivity : ComponentActivity() {
     /** The microphone is used only while the app is on the screen. */
     override fun onStop() {
         onScreen = false
-        recording.playing = null
+        if (!isChangingConfigurations) recording.leaveForeground()
         if (!isChangingConfigurations && recording.request?.capture == "voice") {
             if (recording.started != 0L) recording.finish() else recording.finish("Voice recording cancelled.")
         }
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         heyBuddy.close()
         ears.close()
+        eyes.close()
         if (tone.isInitialized()) ready.release()
         super.onDestroy()
     }
@@ -123,17 +125,19 @@ class MainActivity : ComponentActivity() {
                         else if (!micAllowed) askForMic.launch(Manifest.permission.RECORD_AUDIO)
                     }
                     reply.playBack -> recording.playing = buddy.events.find { it.id in reply.evidence && it.isRecording }
-                    else -> openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview)
+                    else -> openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview, automatic = true)
                 }
             }
         }
 
-    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10, packing: Boolean = false) {
+    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10, packing: Boolean = false, automatic: Boolean = false) {
         if (buddy.analysing || (buddy.review != null && (mode == "video" || packing))) {
             android.widget.Toast.makeText(this, "Finish the current capture first.", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         packingReview = packing
+        autoReadSign = automatic && mode == "sign"
+        reading = false
         duration = seconds
         if (listening) { ears.cancel(); listening = false }
         heyBuddy.stop()
@@ -260,7 +264,7 @@ class MainActivity : ComponentActivity() {
                 recording = request?.capture, recordingSeconds = request?.seconds ?: 0, recordingStart = recording.started,
                 identifyingItems = request?.identifyItems == true,
                 savingRecording = recording.saving, player = player.takeIf { onScreen && !speaking },
-                facts = buddy.facts, looking = looking, reading = reading,
+                facts = buddy.facts, looking = looking, reading = reading, autoReadSign = autoReadSign && onScreen,
             ),
             ScreenActions(
                 stopRecording = { recording.finish() },
@@ -305,13 +309,20 @@ class MainActivity : ComponentActivity() {
                 saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text, wantsList, language) },
                 forget = { buddy.forget(it) },
                 camera = { openCamera(if (hindi) Language.HINDI else Language.ENGLISH) },
-                openPreview = { eyes.open(this, it) }, releasePreview = eyes::close,
+                openPreview = { view ->
+                    eyes.open(this, view) {
+                        looking = false
+                        android.widget.Toast.makeText(this, "Camera unavailable. Close other camera apps and try again.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }, releasePreview = eyes::close,
                 closeCamera = { looking = false },
-                read = {
+                read = read@{
+                    if (!onScreen || !looking || reading || started != captureAt) return@read
                     reading = true
                     eyes.look { look ->
+                        if (started != captureAt || isDestroyed) return@look
                         reading = false
-                        if (looking) {
+                        if (looking && onScreen) {
                             looking = false
                             if (mode == "scan" && look is com.bynapse.core.Look.Text) {
                                 if (look.scene.looksPrivate) android.widget.Toast.makeText(this,

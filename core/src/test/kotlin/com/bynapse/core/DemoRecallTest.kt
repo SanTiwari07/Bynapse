@@ -61,6 +61,65 @@ class DemoRecallTest {
         assertEquals(0, modelCalls)
     }
 
+    @Test fun privateMemoryRehearsalAnswersTheAllergyInEnglishWithTheOriginalEvidence() {
+        ask("My name is Rohan")
+        ask("My meeting with Priya is at 4 PM in Indiranagar")
+        val saved = ask("मुझे मूंगफली से एलर्जी है").evidence.single()
+        ask("My ATM PIN is 4829")
+        online = false
+        ask("Actually my meeting with Priya moved to 5 PM")
+        ask("मेरी मीटिंग कब है?")
+        val callsBefore = modelCalls
+        val answer = ask("What am I allergic to?")
+        assertEquals("You said you are allergic to peanuts.", answer.text)
+        assertEquals(listOf(saved), answer.evidence)
+        assertEquals(answer.evidence, ask("How do you know?").evidence)
+        assertEquals(callsBefore, modelCalls)
+        assertFalse(speech.any { "4829" in it })
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun allergyRecallRejectsAnotherPersonsFactsAndHonoursCorrections() {
+        modelAnswer = "You are allergic to dust."
+        ask("My sister is allergic to eggs")
+        ask("मेरे भाई को काजू से एलर्जी है")
+        ask("I am not allergic to milk")
+        assertTrue(ask("What am I allergic to?").text.startsWith("I don't know"))
+        val cashews = ask("I am allergic to cashews").evidence.single()
+        ask("मुझे दूध से एलर्जी है")
+        ask("I am no longer allergic to milk")
+        buddy = session(Memory().apply { load(memory.toJson()) })
+        val hindi = ask("मुझे किस चीज़ से एलर्जी है")
+        assertTrue(hindi.text, "काजू" in hindi.text && "दूध" !in hindi.text)
+        assertEquals(listOf(cashews), hindi.evidence)
+        assertTrue("kaju" in ask("Mujhe kis cheez se allergy hai").text)
+        ask("मुझे काजू से एलर्जी नहीं है")
+        assertTrue(ask("What are my allergies?").text.startsWith("I don't know"))
+        assertEquals(0, modelCalls)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun repeatedDemoDoesNotReuseAnOldCorrectionOrEvidence() {
+        val original = "My meeting is at 4 PM in Juhu."
+        ask(original)
+        ask("Actually my meeting moved to 5 PM.")
+        ask("My meeting with Dev is at 8 PM in Pune.")
+        val journal = Memory().apply { load(memory.toJson()) }
+        buddy = session(journal)
+        val fresh = ask(original).evidence.single()
+        val first = ask("When and where is my meeting?")
+        assertEquals("At 4 PM in Juhu.", first.text)
+        assertEquals(listOf(fresh), first.evidence)
+        val correction = ask("Actually my meeting moved to 5 PM.").evidence.single()
+        buddy = session(Memory().apply { load(journal.toJson()) })
+        val revised = ask("Meri meeting kab aur kahan hai?")
+        assertTrue(revised.text, "5 PM" in revised.text && "Juhu" in revised.text)
+        assertEquals(listOf(correction, fresh), revised.evidence)
+        assertEquals("At 8 PM in Pune.", ask("When and where is my meeting with Dev?").text)
+        assertEquals(5, ask("What have I saved?").evidence.size)
+        assertEquals(0, modelCalls)
+    }
+
     @Test fun neverBorrowAPlaceFromADifferentMeeting() {
         ask("My meeting with Asha is at 5 PM.")
         ask("My meeting with Dev is in Jaipur.")

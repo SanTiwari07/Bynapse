@@ -17,7 +17,7 @@ class FreeSources(private val get: (HttpUrl) -> String) {
         val placeName = PLACE.findAll(question).map { match -> match.groupValues.drop(1).first { it.isNotEmpty() } }
             .firstOrNull { it.lowercase() !in NOT_PLACES }
         val place = known ?: if (placeName == null) HOME else find(placeName)
-            ?: return "Could not locate the requested city. Ask the user for the city, without guessing any figures."
+            ?: return "Could not locate the requested city."
         val url = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
             .addQueryParameter("latitude", "${place.latitude}").addQueryParameter("longitude", "${place.longitude}")
             .addQueryParameter("current", "temperature_2m,apparent_temperature,precipitation,weather_code")
@@ -53,7 +53,8 @@ class FreeSources(private val get: (HttpUrl) -> String) {
         45, 48 -> "fog"
         in 51..67, in 80..82 -> "rain"
         in 71..77, 85, 86 -> "snow"
-        else -> "thunderstorm"
+        95, 96, 99 -> "thunderstorm"
+        else -> "sky conditions unavailable"
     }
 
     private data class Place(val name: String, val latitude: Double, val longitude: Double)
@@ -74,8 +75,8 @@ class FreeSources(private val get: (HttpUrl) -> String) {
             city(Place("Lucknow", 26.84, 80.92), "lucknow", "लखनऊ")
             city(Place("Ahmedabad", 23.03, 72.59), "ahmedabad", "अहमदाबाद")
         }
-        val WEATHER = Regex("""weather|mausam|temperature|\brain|baarish|barish|forecast|मौसम|तापमान|बारिश""", RegexOption.IGNORE_CASE)
-        val PLACE = Regex("""\b(?:in|at)\s+(\p{L}+)|([\p{L}\p{M}]+)\s+(?:mein|me|ka|में|का)(?=\s|$)""", RegexOption.IGNORE_CASE)
+        val WEATHER = Regex("""\b(?:weather|mausam|temperature|rain(?:ing|fall|y)?|baarish|barish|forecast)\b|मौसम|तापमान|बारिश""", RegexOption.IGNORE_CASE)
+        val PLACE = Regex("""\b(?:in|at)\s+([\p{L}\p{M}]+)|([\p{L}\p{M}]+)\s+(?:mein|me|ka|में|का)(?=\s|$)""", RegexOption.IGNORE_CASE)
         val NOT_PLACES = setOf("the", "my", "aaj", "kal", "abhi", "today", "आज", "कल", "अभी", "शहर")
         val ITEM = Regex("""<item>\s*<title>(.*?)</title>.*?<pubDate>(.*?)</pubDate>""", RegexOption.DOT_MATCHES_ALL)
     }

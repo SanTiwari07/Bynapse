@@ -25,24 +25,37 @@ class Eyes(private val context: Context) {
     private val reader = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     private val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
 
-    fun open(owner: LifecycleOwner, view: PreviewView) {
+    private var generation = 0
+    private var active: Pair<ProcessCameraProvider, Preview>? = null
+
+    fun open(owner: LifecycleOwner, view: PreviewView, onFailure: () -> Unit = {}) {
+        close()
+        val id = generation
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
-            val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-            future.get().run { unbindAll(); bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture) }
+            if (id != generation) return@addListener
+            runCatching {
+                val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
+                val provider = future.get()
+                provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
+                active = provider to preview
+            }.onFailure { onFailure() }
         }, ContextCompat.getMainExecutor(context))
     }
 
     fun close() {
-        val future = ProcessCameraProvider.getInstance(context)
-        future.addListener({ future.get().unbindAll() }, ContextCompat.getMainExecutor(context))
+        generation++
+        active?.let { (provider, preview) -> runCatching { provider.unbind(preview, capture) } }
+        active = null
     }
 
     fun look(onResult: (Look) -> Unit) = capture.takePicture(ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageCapturedCallback() {
         override fun onCaptureSuccess(image: ImageProxy) {
-            val picture = image.use {
-                Bitmap.createBitmap(it.toBitmap(), 0, 0, it.width, it.height, Matrix().apply { postRotate(it.imageInfo.rotationDegrees.toFloat()) }, true)
-            }
+            val picture = runCatching {
+                image.use {
+                    Bitmap.createBitmap(it.toBitmap(), 0, 0, it.width, it.height, Matrix().apply { postRotate(it.imageInfo.rotationDegrees.toFloat()) }, true)
+                }
+            }.getOrNull() ?: return onResult(Look.Nothing(tooDark = false, blurry = false))
             read(picture, onResult)
         }
         override fun onError(exception: ImageCaptureException) = onResult(Look.Nothing(tooDark = false, blurry = false))

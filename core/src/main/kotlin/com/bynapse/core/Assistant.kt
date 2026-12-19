@@ -247,11 +247,19 @@ class Assistant(
 
     private fun onPhone(user: String, language: Language, route: Route, speak: (String) -> Unit, web: String? = null): Reply {
         val current = CurrentFacts()
-        val timing = if (route == Route.RECALL) current.timeEvidence(user) else null
-        val facts = if (route == Route.RECALL) current.facts.map { current[it.text] } else emptyList()
+        if (route == Route.RECALL) {
+            RecallAllergies.answer(user, current.facts, guard, say(language, Line.UNKNOWN))?.let { answer ->
+                if (interrupted()) return Reply("…", route, false, note = "Stopped")
+                speak(answer.text)
+                return answer
+            }
+        }
+        val scheduleNotes = if (route == Route.RECALL) current.timeEvidence(user) else null
+        val timing = scheduleNotes?.map { current[it] }
+        val facts = if (route == Route.RECALL) current.facts.map { current[it] } else emptyList()
         val selected = timing ?: if (route == Route.RECALL) RecallVerifier.select(user, facts) else null
-        fun sourceIds(notes: List<String>) = current.facts.asReversed()
-            .filter { current[it.text] in notes }.map { it.event().id }
+        fun sourceIds(notes: List<String>) = (scheduleNotes ?: current.facts).asReversed()
+            .filter { current[it] in notes }.map { it.event().id }
         if (timing != null) {
             RecallVerifier.scheduleAnswer(user, timing, guard)?.let { answer ->
                 if (interrupted()) return Reply("…", route, false, note = "Stopped")
@@ -259,7 +267,7 @@ class Assistant(
                 return Reply(answer, route, false, evidence = sourceIds(timing), verification = "verified")
             }
         }
-        val retrievedEvents = memory.retrieveEvents(user, limit = 5)
+        val retrievedEvents = memory.retrieveEvents(user, limit = 5).filterNot { it.id in current.superseded }
         val retrievedQa = memory.retrieveQa(user, limit = 4, excludeRecent = 3)
             .filterNot { current.stale(it.user, it.buddy) }
         if (selected?.isEmpty() == true || (route == Route.RECALL && current.facts.isEmpty() &&
@@ -388,9 +396,28 @@ class Assistant(
             val found = gateway.send(CloudKind.SEARCH, verdict.copy(context = emptyList()), gateway.searchInr)
             web = found as? CloudResult.Answer
                 ?: return if (!isOnline()) waitForNetwork(user, language, verdict, speak)
-                else onlyPhone(Line.OFFLINE, (found as? CloudResult.StayLocal)?.reason ?: "search failed")
+                else onlyPhone(Line.NO_RESULTS, (found as? CloudResult.StayLocal)?.reason ?: "search failed")
+            if (web.text.trim() in setOf("No results found.", "Could not locate the requested city.")) {
+                return onlyPhone(Line.NO_RESULTS, "No verified results").copy(usedCloud = true)
+            }
+        }
+        // A streamed voice cannot be taken back. For local listings, verify the
+        // suggested venue against the actual place rows before speaking any name.
+        val places = web?.verifiedPlaces.orEmpty()
+        fun placeAnswer(model: String): Reply {
+            val suggested = places.filter { model.contains(it, ignoreCase = true) }
+            val titles = suggested.ifEmpty { places }.take(2)
+            val line = when (language) {
+                Language.HINDI -> "मुझे ये जगहें मिलीं। " + titles.joinToString(" और ")
+                Language.HINGLISH -> "Mujhe ye jagah mili. " + titles.joinToString(" aur ")
+                else -> "I found " + titles.joinToString(" and ")
+            } + "."
+            speak(line)
+            return Reply(line, route, usedCloud = true, note = if (verdict.dropped)
+                "Private part removed before sending" else "Names from place search")
         }
         for (kind in listOf(CloudKind.LIVE, CloudKind.TEXT)) {
+            if (places.isNotEmpty() && kind == CloudKind.LIVE) continue
             if (!isOnline()) break
             if (interrupted()) return Reply("…", route, usedCloud = true, note = "Stopped")
             val worst = if (kind == CloudKind.LIVE) GeminiLive.worstCaseInr(verdict, web) else GeminiText.worstCaseInr(verdict, web)
@@ -398,11 +425,13 @@ class Assistant(
             if (interrupted()) return Reply("…", route, usedCloud = true, note = "Stopped")
             if (result is CloudResult.CutOff) return finishOnPhone(user, language, route, result.heard, speak)
             val answer = result as? CloudResult.Answer ?: continue
+            if (places.isNotEmpty()) return placeAnswer(answer.text)
             // The cloud voice has already been heard. Text can still be corrected first.
             val text = if (!answer.alreadySpoken && Capability.wrong(answer.text)) Capability.help(language) else answer.text
             if (!answer.alreadySpoken) speak(text)
             return Reply(text, route, usedCloud = true, note = if (verdict.dropped) "Private part removed before sending" else null)
         }
+        if (places.isNotEmpty()) return placeAnswer("")
         // Out of budget or the model failed: the phone can still read the search results.
         return onPhone(user, language, Route.CHAT, speak, web?.text).copy(route = route, note = "Answered on the phone")
     }
@@ -418,15 +447,17 @@ class Assistant(
 
     /** Apply time changes only to the matching event. Keep the original notes intact for history. */
     private inner class CurrentFacts {
-        val facts = memory.publicFacts()
-        private val replacements = mutableMapOf<String, String>()
+        val facts: List<Fact>
+        val superseded = mutableSetOf<String>()
+        private val replacements = mutableMapOf<Int, String>()
         private val oldNumbers = mutableMapOf<Schedule, MutableSet<String>>()
-        private val slots = mutableMapOf<Schedule, MutableList<String>>()
+        private val slots = mutableMapOf<Schedule, MutableList<Fact>>()
 
         init {
             val latest = mutableMapOf<String, Schedule>()
             var previous: Schedule? = null
-            for (fact in facts) {
+            val saved = memory.publicFacts()
+            for (fact in saved) {
                 val text = fact.text
                 val named = schedule(text)
                 val time = CLOCK.find(text)?.value
@@ -440,25 +471,30 @@ class Assistant(
                 if (target == null) continue
                 latest[target.subject] = target
                 val notes = slots.getOrPut(target) { mutableListOf() }
-                if (correction) {
+                if (time != null) {
                     for (note in notes) {
-                        val old = CLOCK.find(note) ?: continue
+                        val old = CLOCK.find(note.text) ?: continue
                         oldNumbers.getOrPut(target) { mutableSetOf() } += numbersIn(old.value)
-                        replacements[note] = note.replaceRange(old.range, time)
+                        if (correction) replacements[note.id] = note.text.replaceRange(old.range, time)
                     }
-                } else if (time != null) {
-                    // A new statement starts another event, even if the same person is involved.
-                    notes.clear()
+                    if (!correction) {
+                        // Repeating the original words can introduce a new meeting, even after a restart.
+                        // Retire the earlier slot from active prompts while keeping it in dated history.
+                        notes.mapTo(superseded) { "note-${it.id}" }
+                        notes.clear()
+                    }
                 }
-                notes += text
+                notes += fact
             }
+            facts = saved.filterNot { "note-${it.id}" in superseded }
         }
 
-        operator fun get(text: String) = replacements[text] ?: text
+        operator fun get(fact: Fact) = replacements[fact.id] ?: fact.text
+        operator fun get(text: String) = facts.lastOrNull { it.text == text }?.let { get(it) } ?: text
 
         // A prior assistant answer can still repeat an obsolete time, including after a restart.
         fun stale(user: String, answer: String): Boolean {
-            if (oldNumbers.isEmpty() || user in replacements) return false
+            if (oldNumbers.isEmpty() || get(user) != user) return false
             val topic = schedule(user) ?: schedule(answer)
             if (topic == null && !CLOCK.containsMatchIn(answer)) return false
             val values = numbersIn("$user $answer")
@@ -471,13 +507,17 @@ class Assistant(
             subject == other.subject && (person == null || person == other.person)
 
         /** A time for a train is not evidence for a flight, nor is a previous answer a saved fact. */
-        fun timeEvidence(query: String): List<String>? {
+        fun timeEvidence(query: String): List<Fact>? {
             val asked = schedule(query) ?: return null
             val slotsForQuery = slots.filterKeys { asked.matches(it) }
             val timeQuestion = SpokenDigits.tokens(query).any { it in TIME_QUESTIONS }
-            // Without a name, don't build an answer from one person's time and another's venue.
-            if (timeQuestion && slotsForQuery.size > 1) return emptyList()
-            val matching = slotsForQuery.values.flatten().map { get(it) }
+            // A newly announced unnamed meeting wins over older named ones. Never merge
+            // two different people's schedules when the question does not name either.
+            if (timeQuestion && slotsForQuery.size > 1) {
+                val latest = slotsForQuery.maxBy { it.value.last().id }
+                return if (latest.key == asked) latest.value else emptyList()
+            }
+            val matching = slotsForQuery.values.flatten()
             return matching.takeIf { it.isNotEmpty() || timeQuestion }
         }
     }
@@ -488,7 +528,7 @@ class Assistant(
     /** What the on-phone model knows before it hears the next question. Never includes private facts. */
     private fun briefing(current: CurrentFacts = CurrentFacts()): String = buildString {
         append(PERSONA).append(" Answer every part of the question in one or two short sentences.")
-        val known = current.facts.takeLast(20).joinToString("\n") { "- ${current[it.text]}" }
+        val known = current.facts.takeLast(20).joinToString("\n") { "- ${current[it]}" }
         if (known.isNotEmpty()) append("\n\nFacts the user told you, oldest first. A later fact replaces an earlier one.\n$known")
         val recent = recentTurns().takeLast(3).filterNot { current.stale(it.user, it.buddy) }
             .joinToString("\n") { "They said: ${current[it.user]}\nYou said: ${it.buddy}" }
@@ -501,7 +541,7 @@ class Assistant(
 
     private fun context(current: CurrentFacts = CurrentFacts()): List<String> {
         val recent = turns.takeLast(3).filterNot { current.stale(it.user, it.buddy) }
-        return current.facts.takeLast(8).filter { fact -> recent.none { it.user == fact.text } }.map { "The user said: ${current[it.text]}" } +
+        return current.facts.takeLast(8).filter { fact -> recent.none { it.user == fact.text } }.map { "The user said: ${current[it]}" } +
             recent.flatMap { listOf("User: ${current[it.user]}", "Buddy: ${it.buddy}") }
     }
 
@@ -522,6 +562,7 @@ class Assistant(
         MORE("And %d more in your history", "और %d बातें आपकी हिस्ट्री में हैं", "Aur %d baatein aapki history mein hain"),
         HIDDEN("Plus %d private, which I won't read out", "और %d निजी, जो मैं ज़ोर से नहीं पढ़ूँगा", "Aur %d private, jo main zor se nahi padhunga"),
         OFFLINE("I need the internet for that, and I can't reach it right now.", "इसके लिए इंटरनेट चाहिए, जो अभी नहीं मिल रहा।", "Iske liye internet chahiye, jo abhi nahi mil raha."),
+        NO_RESULTS("I couldn’t verify any live results. Please try again.", "कोई पक्का नतीजा नहीं मिला। फिर कोशिश कीजिए।", "Koi pakka result nahi mila. Phir try kijiye."),
         CHECKING("Let me check.", "देखता हूँ।", "Ek second, dekhta hoon."),
         LATER("No internet right now. I'll tell you as soon as we're back.", "अभी इंटरनेट नहीं है। आते ही मैं बता दूँगा।", "Abhi internet nahi hai. Aate hi main bata dunga."),
         BACK_ONLINE("We're back online. About your question.", "इंटरनेट आ गया। आपके सवाल का जवाब।", "Internet aa gaya. Aapke sawaal ka jawaab."),

@@ -20,6 +20,9 @@ class CaptureSafetyTest {
         }
 
     @Test fun allSupportedDurationsWithItemsAndVoicePlayback() {
+        val spoken = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
+            "fifteen sixteen seventeen eighteen nineteen twenty").split(" ") +
+            "one two three four five six seven eight nine".split(" ").map { "twenty $it" } + "thirty"
         for (connected in listOf(false, true)) {
             online = connected
             for (seconds in 1..30) {
@@ -31,6 +34,10 @@ class CaptureSafetyTest {
                 assertEquals(voice.text, "voice", voice.capture)
                 assertEquals(seconds, voice.seconds)
                 assertTrue(voice.playBack)
+                val spokenScreen = ask("Hey Buddy, do a screen recording of ${spoken[seconds - 1]} seconds and identify all the items")
+                assertEquals(spokenScreen.text, "screen", spokenScreen.capture)
+                assertTrue(spokenScreen.identifyItems)
+                assertEquals(seconds, spokenScreen.seconds)
             }
             for (q in listOf(
                 "Hey Buddy, do a screen recording of twelve seconds and identify all the items.",
@@ -49,6 +56,7 @@ class CaptureSafetyTest {
     }
 
     @Test fun unsupportedOrPartialDurationsMustNeverGetAClip() {
+        assertTrue("30" in ask("record my voice for thirty five seconds").text)
         for (verb in listOf("record a video", "do a screen recording", "do a voice recording")) {
             for (duration in listOf(
                 "thirty five seconds", "forty two seconds", "sixty-six seconds", "twelve", "one", "three minutes",
@@ -60,9 +68,10 @@ class CaptureSafetyTest {
                 val reply = ask(q)
                 assertNull("$q -> $reply", reply.capture)
                 assertTrue("$q -> $reply", "30" in reply.text)
-                // With a possessive an ambiguous number may also trigger the PIN guard.
-                // The recorder itself must still reject it regardless of that extra check.
-                assertEquals(q, 0, VideoCommand.recording("record my voice for $duration")?.seconds)
+                if (verb == "do a voice recording") {
+                    // Check the parser independently, even when the PIN guard protects the transcript.
+                    assertEquals(q, 0, VideoCommand.recording("record my voice for $duration")?.seconds)
+                }
             }
         }
     }

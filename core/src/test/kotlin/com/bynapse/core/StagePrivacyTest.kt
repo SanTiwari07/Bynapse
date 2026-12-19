@@ -130,4 +130,25 @@ class StagePrivacyTest {
         guard.inspect("My PIN is 1030")
         assertTrue(guard.inspect("My meeting at 10:30 PM").holdsSecret)
     }
+
+    @Test fun evenDirectSearchCallsDropConversationContext() {
+        val query = "find cafés near Juhu"
+        val verdict = guard.inspect(query, listOf("First name is Tara")) as Verdict.Allow
+        assertTrue(verdict.context.isNotEmpty())
+        gateway.send(CloudKind.SEARCH, verdict, gateway.searchInr)
+        assertEquals(query, requests.single().payload)
+        assertEquals(query, gateway.log.single().payloadSent)
+    }
+
+    @Test fun faultyUsageMetadataCannotGiveBackReservedBudget() {
+        val verdict = guard.inspect("Compare tea and coffee") as Verdict.Allow
+        val billed = CloudGateway(guard, meter, mapOf(CloudKind.TEXT to CloudTransport {
+            GeminiText.parse("""{"candidates":[{"content":{"parts":[{"text":"Answer"}]}}],
+                "usageMetadata":{"promptTokenCount":800,"candidatesTokenCount":100,"thoughtsTokenCount":-99}}""")
+        }))
+        val hold = GeminiText.worstCaseInr(verdict, null)
+        billed.send(CloudKind.TEXT, verdict, hold)
+        assertEquals(hold, meter.spentInr, 0.0)
+        assertEquals("ok (estimated)", billed.log.single().outcome)
+    }
 }

@@ -189,7 +189,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
                 evalPlaces = emptyList()
                 search.send(request).also { reply ->
                     if (reply.modelVersion == "Serper places") {
-                        evalPlaces = reply.text.lines().filter { ',' in it }.map { it.substringBefore(',') }
+                        evalPlaces = reply.verifiedPlaces
                     }
                 }
             })

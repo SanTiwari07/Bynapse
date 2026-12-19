@@ -138,7 +138,16 @@ class EvalActivity : ComponentActivity() {
                 state.put("recognitionMs", audio.finalMs ?: JSONObject.NULL)
                 state.put("busyRetry", audio.busyRetry)
                 if (audio.error != null) state.put("speechError", audio.error)
-                state.put("transcriptMatch", SpokenDigits.tokens(audio.text) == SpokenDigits.tokens(turn))
+                val transcript = SpokenDigits.tokens(audio.text)
+                val expected = SpokenDigits.tokens(turn)
+                state.put("transcriptMatch", transcript == expected)
+                if (case.optBoolean("withWake") && privateValues.isEmpty()) {
+                    // Only fixture vocabulary may appear in diagnostics. Never export a transcript.
+                    val allowed = setOf("screen", "record", "start", "recording", "voice", "do", "ten",
+                        "video", "seconds", "second", "play", "it", "back", "a", "for", "photo", "of",
+                        "items", "identify", "all", "the", "date", "time", "what", "is", "click")
+                    state.put("matchedCommandWords", JSONArray(transcript.filter { it in allowed }))
+                }
                 if (privateValues.any { it.isNotBlank() && it in turn }) {
                     val codes = SpokenDigits.runs(audio.text).map { it.digits }
                     state.put("privateRecognition", when {

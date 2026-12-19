@@ -55,6 +55,8 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
                 "SERPER_API_KEY" in configured -> serper(request)
                 "ZENSERP_API_KEY" in configured -> zenserp(request)
                 "BRAVE_API_KEY" in configured -> brave(request)
+                NEARBY.containsMatchIn(request.text.value) ->
+                    throw NotSentException("Place search is unavailable")
                 else -> free.news(request)
             } }
         })
@@ -68,9 +70,12 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
 
     /** Stops the sound and the wait, so the next question is not held up. */
     fun hush() {
-        player?.hush()
         stopped = true
+        player?.hush()
         answer?.completeExceptionally(IOException("stopped by the user"))
+        // Search, text and WebSocket setup can all be in flight before a player exists.
+        // This client belongs exclusively to this Buddy's single, serial worker.
+        http.dispatcher.cancelAll()
     }
 
     private fun text(request: CloudRequest) = GeminiText.parse(
@@ -96,22 +101,22 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
         val body = JSONObject().put("q", request.text.value).put("gl", "in").put("num", 4).toString()
         if (NEARBY.containsMatchIn(request.text.value)) {
             val places = JSONObject(post("https://google.serper.dev/places", "X-API-KEY", access.take("SERPER_API_KEY", CloudKind.SEARCH), body)).optJSONArray("places")
-            val lines = (0 until minOf(places?.length() ?: 0, 4)).map { places!!.getJSONObject(it) }.map {
-                "${it.optString("title")}, ${it.optString("category")}, rated ${it.optString("rating", "unknown")}, ${it.optString("address")}".take(220)
-            }
-            return CloudReply(lines.joinToString("\n").ifEmpty { "No results found." }, searchInr, "Serper places")
+            return placeResults(places, searchInr)
         }
         val root = JSONObject(post("https://google.serper.dev/search", "X-API-KEY", access.take("SERPER_API_KEY", CloudKind.SEARCH), body))
         val quick = root.optJSONObject("answerBox")?.let { it.optString("answer").ifEmpty { it.optString("snippet") } }.orEmpty()
         val found = results(root.optJSONArray("organic"), "snippet", "Serper")
-        return CloudReply("$quick\n${found.text}".trim(), searchInr, "Serper")
+        return if (quick.isBlank()) found else CloudReply(
+            listOf(quick, found.text).filterNot { it == NO_RESULTS }.joinToString("\n").trim(), searchInr, "Serper")
     }
 
     private fun results(array: org.json.JSONArray?, field: String, source: String): CloudReply {
-        val lines = (0 until (array?.length() ?: 0)).map { array!!.getJSONObject(it) }.map {
-            "${it.optString("title")}: ${it.optString(field)}".replace(Regex("<[^>]+>"), "").take(220)
+        val lines = (0 until (array?.length() ?: 0)).mapNotNull { index ->
+            val item = array?.optJSONObject(index) ?: return@mapNotNull null
+            listOf(item.fieldText("title"), item.fieldText(field)).filter { it.isNotEmpty() }
+                .joinToString(": ").take(220).ifEmpty { null }
         }
-        return CloudReply(lines.joinToString("\n").ifEmpty { "No results found." }, searchInr, source)
+        return CloudReply(lines.joinToString("\n").ifEmpty { NO_RESULTS }, searchInr, source)
     }
 
     /** One connection to the live voice. Setup carries no user data, so it can be opened before there is a question. */
@@ -248,11 +253,35 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
 
     private companion object {
         const val LIVE_URL = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-        val NEARBY = Regex("""\b(?:near|nearby|restaurants?|cafes?|lunch|dinner|paas)\b|पास|रेस्टोरेंट|कैफे""", RegexOption.IGNORE_CASE)
+        val NEARBY = Regex("""\b(?:near|nearby|restaurants?|caf[eé]s?|lunch|dinner|paas)\b|पास|रेस्टोरेंट|कैफे""", RegexOption.IGNORE_CASE)
         const val REFUSED_MS = 60_000L
         const val QUOTA_BACKOFF_MS = 15 * 60_000L
         const val STALLED_MS = 1_500L
         const val NO_ANSWER_MS = 4_000L
         const val LIVE_VOICE = "Charon" // male, like the offline voice
     }
+}
+
+private const val NO_RESULTS = "No results found."
+private val htmlTag = Regex("<[^>]+>")
+private val spaces = Regex("""\s+""")
+
+private fun JSONObject.fieldText(name: String): String =
+    if (isNull(name)) "" else optString(name).replace(htmlTag, "").replace(spaces, " ").trim()
+
+/** Keep names and rows together. Empty or malformed provider entries are not evidence. */
+internal fun placeResults(places: org.json.JSONArray?, cost: Double): CloudReply {
+    val entries = linkedMapOf<String, String>()
+    if (places != null) for (i in 0 until places.length()) {
+        val item = places.optJSONObject(i) ?: continue
+        if (item.opt("title") !is String) continue
+        val title = item.fieldText("title").take(130)
+        if (title.none(Char::isLetterOrDigit) || title.equals("null", true)) continue
+        val rating = item.optDouble("rating").takeIf { it in 0.0..5.0 }?.toString() ?: "unknown"
+        val details = listOf(title, item.fieldText("category"), "rated $rating", item.fieldText("address"))
+        entries.putIfAbsent(title, details.filter { it.isNotEmpty() }.joinToString(", ").take(220))
+        if (entries.size == 4) break
+    }
+    return CloudReply(entries.values.joinToString("\n").ifEmpty { NO_RESULTS }, cost, "Serper places",
+        verifiedPlaces = entries.keys.toList())
 }

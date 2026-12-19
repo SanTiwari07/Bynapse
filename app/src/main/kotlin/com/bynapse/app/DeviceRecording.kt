@@ -1,7 +1,6 @@
 package com.bynapse.app
 
 import android.app.*
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
@@ -16,6 +15,7 @@ import android.os.*
 import android.system.Os
 import android.system.OsConstants
 import java.nio.ByteBuffer
+import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
 import androidx.compose.runtime.*
@@ -36,20 +36,30 @@ internal class DeviceRecording(private val app: BynapseApplication) {
     private var recorder: MediaRecorder? = null
     private var output: ParcelFileDescriptor? = null
     private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
     private var surface: Surface? = null
     private var service: ScreenRecordingService? = null
+    private var autoPlay = false
     private val timeout = Runnable { finish(timedOut = true) }
 
     fun begin(reply: Reply) {
         check(request == null)
+        autoPlay = reply.playBack
         request = reply
+    }
+
+    fun leaveForeground() {
+        playing = null
+        // A voice note may still be encrypting. Returning to the app much later
+        // must not play that private clip aloud without a fresh request.
+        if (started != 0L || saving) autoPlay = false
     }
 
     fun start(screenService: ScreenRecordingService? = null, grant: Intent? = null) {
         val current = request
         if (current == null || started != 0L || saving || (current.capture == "screen") != (screenService != null)) {
-            screenService?.stopSelf()
+            if (screenService !== service) screenService?.stopSelf()
             return
         }
         service = screenService
@@ -60,13 +70,24 @@ internal class DeviceRecording(private val app: BynapseApplication) {
                 val manager = app.getSystemService(MediaProjectionManager::class.java)
                 val session = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, requireNotNull(grant)))
                 projection = session
-                session.registerCallback(object : MediaProjection.Callback() {
+                val callback = object : MediaProjection.Callback() {
                     override fun onStop() { if (projection === session) finish() }
-                }, main)
-                val bounds = app.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-                val scale = minOf(1f, 1600f / maxOf(bounds.width(), bounds.height()))
-                val width = (bounds.width() * scale).toInt() / 16 * 16
-                val height = (bounds.height() * scale).toInt() / 16 * 16
+                }
+                session.registerCallback(callback, main)
+                projectionCallback = callback
+                // A service's application context is not a window. Get full display
+                // bounds even if the activity is in split screen or being recreated.
+                val bounds = runCatching {
+                    val screen = requireNotNull(app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY))
+                    val ui = app.createWindowContext(screen, WindowManager.LayoutParams.TYPE_APPLICATION, null)
+                    ui.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+                }.getOrNull()?.takeUnless { it.isEmpty }
+                val metrics = app.resources.displayMetrics
+                val w = bounds?.width() ?: metrics.widthPixels
+                val h = bounds?.height() ?: metrics.heightPixels
+                val scale = minOf(1f, 1600f / maxOf(w, h))
+                val width = (w * scale).toInt() / 16 * 16
+                val height = (h * scale).toInt() / 16 * 16
                 encoder.apply {
                     setVideoSource(MediaRecorder.VideoSource.SURFACE)
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -123,15 +144,17 @@ internal class DeviceRecording(private val app: BynapseApplication) {
         output = null
         runCatching { display?.release() }
         display = null
-        surface?.release()
+        runCatching { surface?.release() }
         surface = null
+        projectionCallback?.let { callback -> runCatching { projection?.unregisterCallback(callback) } }
+        projectionCallback = null
         runCatching { projection?.stop() }
         projection = null
         service?.stopSelf()
         service = null
         val kind = requireNotNull(current.capture)
         if (cancel != null || !stopped || file == null) {
-            file?.close()
+            runCatching { file?.close() }
             val message = cancel ?: "Recording was too short. Please try again."
             app.buddy.lines += Line("$kind recording", Reply(message, Route.RECALL, false), null)
             request = null
@@ -142,7 +165,7 @@ internal class DeviceRecording(private val app: BynapseApplication) {
             main.post {
                 request = null
                 saving = false
-                if (current.playBack) playing = event
+                if (autoPlay) playing = event
             }
         }
     }

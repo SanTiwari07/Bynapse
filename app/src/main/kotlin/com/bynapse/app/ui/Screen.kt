@@ -29,6 +29,7 @@ import com.bynapse.core.Event
 import com.bynapse.core.Change
 import com.bynapse.app.Capture
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 data class ScreenState(
     val ready: Boolean, val status: String, val online: Boolean,
@@ -44,7 +45,7 @@ data class ScreenState(
     val cameraMode: String = "sign",
     val recording: String? = null, val recordingSeconds: Int = 0, val recordingStart: Long = 0,
     val identifyingItems: Boolean = false, val savingRecording: Boolean = false, val player: Event? = null,
-    val looking: Boolean = false, val reading: Boolean = false,
+    val looking: Boolean = false, val reading: Boolean = false, val autoReadSign: Boolean = false,
 ) {
     val canAsk get() = ready && !busy && !listening
 }
@@ -215,7 +216,10 @@ private fun RecordingPanel(state: ScreenState, actions: ScreenActions) {
             kotlinx.coroutines.delay(100)
         }
     }
-    BackHandler { if (started > 0) actions.stopRecording() }
+    BackHandler {
+        if (started > 0) actions.stopRecording()
+        else if (!state.savingRecording) actions.cancelRecording()
+    }
     Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
         Glyph(if (voice) Mark.Talk else Mark.Phone, Mint, 44.dp)
@@ -238,6 +242,9 @@ private fun RecordingPanel(state: ScreenState, actions: ScreenActions) {
             voice -> "Getting the microphone ready…"
             else -> "Waiting for screen sharing…"
         }, color = Steel)
+        if (started == 0L && !state.savingRecording) {
+            OutlinedButton(actions.cancelRecording, Modifier.padding(top = 24.dp)) { Text("Cancel") }
+        }
     }
 }
 
@@ -322,9 +329,20 @@ private fun ColumnScope.Camera(state: ScreenState, actions: ScreenActions) {
         Tool(Mark.Close, "Close camera", click = actions.closeCamera)
     }
     DisposableEffect(Unit) { onDispose(actions.releasePreview) }
-    AndroidView({ PreviewView(it).also(actions.openPreview) }, Modifier.fillMaxWidth().weight(1f))
+    var preview by remember { mutableStateOf<PreviewView?>(null) }
+    AndroidView({ PreviewView(it).also { view -> preview = view; actions.openPreview(view) } },
+        Modifier.fillMaxWidth().weight(1f))
+    // A spoken sign request should work without finding a button. A manual scan
+    // still waits for a tap so the user can line up a document.
+    LaunchedEffect(preview, state.autoReadSign, state.reading) {
+        val view = preview ?: return@LaunchedEffect
+        if (!state.autoReadSign || state.reading) return@LaunchedEffect
+        while (view.previewStreamState.value != PreviewView.StreamState.STREAMING) delay(100)
+        delay(1_500)
+        if (view.isShown && view.previewStreamState.value == PreviewView.StreamState.STREAMING) actions.read()
+    }
     Button(actions.read, Modifier.padding(16.dp).fillMaxWidth().heightIn(min = 58.dp), enabled = !state.reading,
         colors = ButtonDefaults.buttonColors(disabledContainerColor = Panel, disabledContentColor = Ice)) {
-        Text(if (state.reading) "Reading…" else if (state.cameraMode == "scan") "Review items" else "Read this", fontSize = 19.sp)
+        Text(if (state.reading) "Reading…" else if (state.cameraMode == "scan") "Review items" else if (state.autoReadSign) "Aim at the sign · Read now" else "Read this", fontSize = 19.sp)
     }
 }

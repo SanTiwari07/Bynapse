@@ -161,13 +161,11 @@ class EgressGuard(private val vault: SecretVault) {
             val tail = normalized.substring(label.range.last + 1)
             val before = normalized.take(label.range.first)
             if (hasValue(tail) || ASSIGNMENT.containsMatchIn(label.value)) learnPassword(tail)
-            if (SpokenDigits.tokens(turn).firstOrNull() !in ASK_PASSWORD) {
-                REVERSED.find(before)?.let { learnPassword(it.groupValues[1]) }
-            }
+            reversedPassword(before)?.let(::learnPassword)
         }
         awaitingPassword = password != null && normalized.substring(password.range.last + 1).trim().trimEnd('.', '!', ',', ':', ';', '।').isBlank() &&
-            !turn.trim().endsWith("?") && SpokenDigits.tokens(turn).firstOrNull() !in ASK_PASSWORD &&
-            !REVERSED.containsMatchIn(normalized.take(password.range.first))
+            !turn.trim().endsWith("?") && SpokenDigits.tokens(SpokenCommand.body(turn)).firstOrNull() !in ASK_PASSWORD &&
+            reversedPassword(normalized.take(password.range.first)) == null
         val holdsSecret = mentions || isPasswordItself || fragment || bare || vault.foundIn(turn) ||
             (guarded && hasUnexplainedNumber(forNumbers))
 
@@ -387,6 +385,12 @@ class EgressGuard(private val vault: SecretVault) {
             "hai", "aur", "phir", "याद", "रखना", "रखो", "है", "और", "फिर", "डबल", "ट्रिपल", "सौ", "हजार", "हज़ार")
         private val ASK_PASSWORD = setOf("what", "whats", "show", "tell", "say", "kya", "क्या", "dikhao", "दिखाओ", "batao", "बताओ", "again", "dobara", "दोबारा")
         private val REVERSED = Regex("""^(.+?)\s+(?:(?:is|was)\s+(?:my |the )?|(?:mera|meri|मेरा|मेरी)\s+)(?:wifi |bank |वाईफाई |बैंक )?$""")
+        private fun reversedPassword(before: String): String? {
+            // The wake phrase in "Hey Buddy, what is my password?" is not a value.
+            val prefix = SpokenCommand.body(before)
+            if (SpokenDigits.tokens(prefix).firstOrNull() in ASK_PASSWORD) return null
+            return REVERSED.find("$prefix ")?.groupValues?.get(1)
+        }
         private fun hasValue(tail: String) =
             SpokenDigits.tokens(tail).firstOrNull()?.let { it !in ASK_PASSWORD && it !in setOf("hai", "है", "please") } == true
 

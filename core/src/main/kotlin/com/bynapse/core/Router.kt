@@ -50,8 +50,8 @@ object Router {
     private fun words(vararg lists: String) = lists.flatMap { it.split(' ') }.toSet()
 
     private val QUESTION = words(
-        "what whats when where who which why how kya kab kahan kidhar kaun kaunsa kyun kaise kitna kitne kitni batao bata",
-        "क्या कब कहां कहाँ किधर कौन कौनसा क्यों कैसे कितना कितने कितनी बताओ बता",
+        "what whats when where who which why how kya kab kahan kidhar kis kaun kaunsa kyun kaise kitna kitne kitni batao bata",
+        "क्या कब कहां कहाँ किधर किस कौन कौनसा क्यों कैसे कितना कितने कितनी बताओ बता",
     )
     /** These only make a question when they come first: "Is it..." against "My meeting is...". */
     private val QUESTION_OPENERS = words("is are am was were do does did can could will would should")
@@ -62,7 +62,7 @@ object Router {
     private val KEEP = words("remember note yaad याद")
     private val KEEP_PHRASES = listOf("keep in mind", "bear in mind", "dont forget", "don t forget")
     private val CORRECTION = words("actually instead moved shifted postponed rescheduled badal badli change changed बदल बदली असल")
-    private val ABOUT_ME = words("allergic allergy live work like love hate prefer name birthday meeting appointment flight parked rehta rehti pasand एलर्जी रहता रहती पसंद नाम मीटिंग")
+    private val ABOUT_ME = words("allergic allergy allergies live work like love hate prefer name birthday meeting appointment flight parked rehta rehti pasand एलर्जी रहता रहती पसंद नाम मीटिंग")
     private val MOOD = words("mood sad tired bored happy angry thak udaas bore मूड उदास थक बोर")
     private val LIVE = words(
         "weather mausam temperature rain baarish forecast news khabar headlines score match price prices rate petrol gold stock share traffic aqi",

@@ -21,7 +21,10 @@ class CloudRequest internal constructor(
             "\n(${Language.of(text.value).instruction})"
 }
 
-class CloudReply(val text: String, val costInr: Double?, val modelVersion: String, val alreadySpoken: Boolean = false)
+class CloudReply(
+    val text: String, val costInr: Double?, val modelVersion: String, val alreadySpoken: Boolean = false,
+    val verifiedPlaces: List<String> = emptyList(),
+)
 
 /** Thrown by a transport only when it is certain that no bytes left the phone. */
 class NotSentException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -48,7 +51,9 @@ data class CloudLogEntry(
 )
 
 sealed interface CloudResult {
-    class Answer internal constructor(val text: String, val alreadySpoken: Boolean) : CloudResult
+    class Answer internal constructor(
+        val text: String, val alreadySpoken: Boolean, val verifiedPlaces: List<String> = emptyList(),
+    ) : CloudResult
 
     /** The phone has to finish the sentence. */
     class CutOff internal constructor(val heard: String) : CloudResult
@@ -71,7 +76,9 @@ class CloudGateway(
 
     fun send(kind: CloudKind, allowed: Verdict.Allow, worstCaseInr: Double, web: CloudResult.Answer? = null): CloudResult {
         val transport = transports[kind] ?: return CloudResult.StayLocal("no $kind service configured")
-        val request = CloudRequest(kind, allowed.text, allowed.context, web?.text?.take(WEB_LIMIT))
+        // A search service only needs the public query, even if a caller retained history.
+        val request = if (kind == CloudKind.SEARCH) CloudRequest(kind, allowed.text, emptyList(), null)
+            else CloudRequest(kind, allowed.text, allowed.context, web?.text?.take(WEB_LIMIT))
         if (!guard.stillSafe(request)) return CloudResult.StayLocal("blocked by the final privacy check")
         if (kind == CloudKind.LIVE && !meter.canAffordLive(worstCaseInr)) return CloudResult.StayLocal("live voice would use up the chat budget")
         val hold = meter.reserve(worstCaseInr) ?: return CloudResult.StayLocal("chat budget reached")
@@ -88,7 +95,9 @@ class CloudGateway(
             record(cost ?: worstCaseInr, reply.modelVersion, if (cost == null) "ok (estimated)" else "ok")
             if (reply.text.isBlank() && !reply.alreadySpoken) return CloudResult.StayLocal("empty reply")
             if (guard.containsValue(reply.text)) return CloudResult.StayLocal("private value in result")
-            CloudResult.Answer(reply.text, reply.alreadySpoken)
+            val places = if (kind != CloudKind.SEARCH) emptyList() else reply.verifiedPlaces
+                .filter { it.isNotBlank() && it in reply.text && !guard.containsValue(it) }.distinct()
+            CloudResult.Answer(reply.text, reply.alreadySpoken, places)
         } catch (e: NotSentException) {
             hold.release()
             CloudResult.StayLocal("offline")
@@ -141,11 +150,14 @@ object GeminiText {
         val text = (0 until parts.length()).map(parts::getJSONObject)
             .filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") }.trim()
         check(text.isNotEmpty()) { "empty reply" }
-        val cost = root.optJSONObject("usageMetadata")?.takeIf {
-            it.optInt("promptTokenCount") > 0 && it.optInt("candidatesTokenCount") > 0
-        }?.let {
+        val cost = root.optJSONObject("usageMetadata")?.let {
             // Thinking tokens are billed as output.
-            Rates.textInr(it.optInt("promptTokenCount"), it.optInt("candidatesTokenCount") + it.optInt("thoughtsTokenCount"))
+            val input = it.optInt("promptTokenCount")
+            val output = it.optInt("candidatesTokenCount")
+            val thinking = if (it.has("thoughtsTokenCount")) it.optInt("thoughtsTokenCount", -1) else 0
+            // If usage is malformed the gateway keeps its original reservation.
+            if (input <= 0 || output <= 0 || thinking < 0 || output > Int.MAX_VALUE - thinking) null
+            else Rates.textInr(input, output + thinking)
         }
         return CloudReply(text, cost, root.optString("modelVersion", "not reported"))
     }
