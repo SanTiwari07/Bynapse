@@ -7,12 +7,12 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /** Something the user told us. Private facts are never given to any model, on the phone or off it. */
-data class Fact(val id: Int, val text: String, val savedAtMs: Long, val isPrivate: Boolean) {
+data class Fact(val id: Int, val text: String, val savedAtMs: Long, val isPrivate: Boolean, val source: String = "Typed", val previous: String = "") {
     fun date(zone: ZoneId): LocalDate = Instant.ofEpochMilli(savedAtMs).atZone(zone).toLocalDate()
 }
 
 /** The dated record of what the user has said. The app stores [toJson] encrypted. */
-class Memory(private val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val clockMs: () -> Long = System::currentTimeMillis) {
+class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val clockMs: () -> Long = System::currentTimeMillis) {
     private val facts = mutableListOf<Fact>()
 
     @Synchronized fun all(): List<Fact> = facts.toList()
@@ -21,21 +21,61 @@ class Memory(private val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val c
     fun on(dates: ClosedRange<LocalDate>): List<Fact> = all().filter { it.date(zone) in dates }
     fun today(): LocalDate = Instant.ofEpochMilli(clockMs()).atZone(zone).toLocalDate()
 
-    @Synchronized fun remember(text: String, isPrivate: Boolean): Fact =
-        Fact((facts.maxOfOrNull { it.id } ?: 0) + 1, text.trim(), clockMs(), isPrivate).also { facts += it }
+    private val local = mutableListOf<Event>()
+    private var nextId = 1
+
+    @Synchronized fun events(): List<Event> = (facts.map(Fact::event) + local).sortedBy { it.at }
+
+    @Synchronized fun remember(text: String, isPrivate: Boolean, source: String = "Typed"): Fact =
+        Fact(nextId++, text.trim(), clockMs(), isPrivate, source).also { facts += it }
+
+    @Synchronized fun record(source: String, text: String, kind: String, changes: List<Change> = emptyList(),
+                             labels: List<String> = emptyList(), ocr: String = "", media: String = "",
+                             at: Long = clockMs()): Event =
+        Event(newId(), at, source, text, kind, changes, labels.distinct(), ocr, media,
+            SceneText(ocr).looksPrivate || EgressGuard.mentionsSecret(text)).also { local += it }
 
     @Synchronized fun delete(id: Int) { facts.removeAll { it.id == id } }
 
-    fun toJson(): String = JSONArray(all().map {
+    @Synchronized fun erase(ids: Set<String>): List<String> {
+        val media = local.filter { it.id in ids && it.media.isNotBlank() }.map { it.media }
+        local.removeAll { it.id in ids }
+        facts.removeAll { "note-${it.id}" in ids }
+        return media
+    }
+
+    @Synchronized fun revise(event: Event, value: String) {
+        if (event.kind == "note") {
+            val i = facts.indexOfFirst { "note-${it.id}" == event.id }
+            if (i >= 0) facts[i] = facts[i].copy(text = value, source = "Typed", savedAtMs = clockMs(),
+                previous = event.text, isPrivate = event.isPrivate || EgressGuard.mentionsSecret(value))
+        } else if (event.media.isNotBlank()) {
+            val i = local.indexOfFirst { it.id == event.id }
+            val labels = value.split(',').map { it.trim().lowercase() }.filter(String::isNotBlank).distinct()
+            if (i >= 0) local[i] = event.copy(labels = labels, previous = event.labels.joinToString(),
+                isPrivate = event.isPrivate || EgressGuard.mentionsSecret(value))
+        }
+    }
+
+    @Synchronized fun toJson(): String = JSONArray(facts.map {
         JSONObject().put("id", it.id).put("text", it.text).put("at", it.savedAtMs).put("private", it.isPrivate)
-    }).toString()
+            .put("source", it.source).put("previous", it.previous)
+    } + local.map(Event::json)).toString()
 
     @Synchronized fun load(json: String) {
         val array = JSONArray(json)
-        facts.clear()
-        (0 until array.length()).map(array::getJSONObject).mapTo(facts) {
-            Fact(it.getInt("id"), it.getString("text"), it.getLong("at"), it.getBoolean("private"))
+        val rows = List(array.length(), array::getJSONObject)
+        val (journal, notes) = rows.partition { it.has("kind") }
+        val restored = journal.map(Event::load)
+        val saved = notes.map {
+            Fact(it.getInt("id"), it.getString("text"), it.getLong("at"), it.getBoolean("private"),
+                it.optString("source", "Unknown"), it.optString("previous"))
         }
+        local.clear()
+        local.addAll(restored)
+        facts.clear()
+        facts.addAll(saved)
+        nextId = (saved.maxOfOrNull { it.id } ?: 0) + 1
     }
 }
 
