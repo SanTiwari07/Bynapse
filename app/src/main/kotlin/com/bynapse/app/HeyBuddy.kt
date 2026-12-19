@@ -131,10 +131,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
     }
 
     private fun launchCapture() {
-        val record = openMic() ?: run {
-            synchronized(stateLock) { wantListening = false }
-            return
-        }
+        val record = openMic() ?: return retryIfRequested()
         val newSession = Session(record)
         val gen = synchronized(stateLock) {
             if (closed || !wantListening || session != null || spotter == null) {
@@ -206,10 +203,11 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                     val stillCurrent = session === newSession
                     if (stillCurrent) {
                         session = null
-                        wantListening = false
+                        if (wakeDetected) wantListening = false
                     }
                     wakeDetected && stillCurrent && !closed && generation == gen
                 }
+                if (!wakeDetected) retryIfRequested()
                 if (fireWake) {
                     mainHandler.post {
                         val valid = synchronized(stateLock) { !closed && generation == gen }
@@ -218,6 +216,22 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                 }
             }
         }
+    }
+
+    // A preempted microphone used to leave hands-free visibly on but permanently silent.
+    // Stop, backgrounding and a new request all invalidate the pending retry.
+    private fun retryIfRequested() {
+        val ticket = synchronized(stateLock) {
+            if (closed || !wantListening || session != null) return
+            generation
+        }
+        mainHandler.postDelayed({
+            val retry = synchronized(stateLock) {
+                !closed && wantListening && session == null && generation == ticket
+            }
+            if (retry && appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                launchCapture()
+        }, 1000L)
     }
 
     private fun openMic(): AudioRecord? {

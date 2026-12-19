@@ -15,6 +15,7 @@ data class Event(
     val ocr: String = "", val media: String = "", val isPrivate: Boolean = false,
     val previous: String = "",
 ) {
+    val isRecording get() = kind == "voice" || kind == "screen"
     fun date(zone: ZoneId) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
 
     internal fun json() = JSONObject().put("id", id).put("at", at).put("source", source)

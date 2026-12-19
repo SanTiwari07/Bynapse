@@ -121,6 +121,22 @@ class VisualEvalActivity : ComponentActivity() {
         check(fromA.any { it in video.labels } && fromB.any { it in video.labels }) {
             "Clip should include distinct detections from both scenes"
         }
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { recording ->
+            val bytes = recordingBytes(recording, screen = true, lengthMs = 12_000)
+            newRecording().use { saved ->
+                ParcelFileDescriptor.AutoCloseOutputStream(saved.dup()).use { it.write(bytes) }
+                Os.lseek(saved.fileDescriptor, 0, OsConstants.SEEK_SET)
+                android.media.MediaMetadataRetriever().use { decoder ->
+                    decoder.setDataSource(saved.fileDescriptor)
+                    val duration = decoder.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    check(duration?.toLong() in 11950L..12050L) { "Expected 12s, got $duration ms" }
+                }
+            }
+            val labels = screenItems(this, recording)
+            check(fromA.any { it in labels } && fromB.any { it in labels })
+            check(labels == labels.distinct())
+            Log.i(TAG, "screen recording detected both scenes, categories=${labels.size}")
+        }
         // Exercise the real packing logic with the detected labels, in isolated memory.
         val memory = Memory()
         val clip = memory.record("Video", "Video memory", "video", labels = video.labels,

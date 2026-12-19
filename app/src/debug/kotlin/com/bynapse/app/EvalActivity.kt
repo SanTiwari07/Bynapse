@@ -24,7 +24,12 @@ import kotlin.math.ceil
 class EvalActivity : ComponentActivity() {
     // Keep demo speech clips and results separate from the normal rehearsal fixtures.
     internal val fixtureDir by lazy {
-        requireNotNull(getExternalFilesDir(if (intent.getBooleanExtra("commandDemo", false)) "command-demo" else null))
+        val folder = when {
+            intent.getBooleanExtra("everydayDemo", false) -> "everyday-demo"
+            intent.getBooleanExtra("commandDemo", false) -> "command-demo"
+            else -> null
+        }
+        requireNotNull(getExternalFilesDir(folder))
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -201,7 +206,7 @@ class EvalActivity : ComponentActivity() {
             if (step != null) {
                 if (step.has("cameraMode") && reply.capture != step.getString("cameraMode"))
                     failures += "wrong camera mode on turn " + (i + 1)
-                if (step.has("seconds") && (reply.capture != "video" || reply.seconds != step.getInt("seconds")))
+                if (step.has("seconds") && (reply.capture !in setOf("video", "screen", "voice") || reply.seconds != step.getInt("seconds")))
                     failures += "wrong video duration on turn " + (i + 1)
                 if (step.has("packingReview") && reply.packingReview != step.getBoolean("packingReview"))
                     failures += "wrong packing review on turn " + (i + 1)

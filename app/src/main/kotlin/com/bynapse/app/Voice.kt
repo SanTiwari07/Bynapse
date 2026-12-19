@@ -118,7 +118,20 @@ class Ears(private val context: Context) {
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
-        engine.startListening(request)
+        runCatching { engine.startListening(request) }.onFailure {
+            if (session == mine) {
+                close()
+                listener.onError("Speech recognition couldn’t start. Try again.")
+            }
+        }
+        // Some recognizers end the audio session without delivering a result or error.
+        // Re-arm hands-free instead of leaving the app stuck on Listening.
+        main.postDelayed({
+            if (session == mine) {
+                cancel()
+                listener.onError(NOT_HEARD)
+            }
+        }, 30_000L)
     }
 
     /** The user finished speaking. */
@@ -171,7 +184,7 @@ class Ears(private val context: Context) {
         private const val NOT_HEARD = "I didn't catch that"
         private const val SETTLE_MS = 250L
         private const val FINAL_MS = 1_300L
-        private val PRECISE = Regex("""\b(?:pin|otp|password|passcode|meeting|appointment|unpack|pack|packed|record|recording|video|find|items?|objects?|पिन|पासवर्ड|मीटिंग|पैक|रिकॉर्डिंग|वीडियो|सामान)\b|\d[ -]?\d[ -]?\d""", RegexOption.IGNORE_CASE)
+        private val PRECISE = Regex("""\b(?:pin|otp|password|passcode|meeting|appointment|unpack|pack|packed|record|recording|video|voice|screen|play|photo|picture|find|items?|objects?|पिन|पासवर्ड|मीटिंग|पैक|रिकॉर्डिंग|वीडियो|सामान)\b|\d[ -]?\d[ -]?\d""", RegexOption.IGNORE_CASE)
     }
 }
 

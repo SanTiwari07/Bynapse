@@ -10,3 +10,6 @@
 ▁HE Y B U DI :3.0 #0.10 @heybudi
 ▁HI ▁BU D D Y :3.0 #0.10 @hi_buddy
 ▁HA Y ▁BU D D Y :3.0 #0.10 @hay_buddy
+▁HE LL O ▁BU D D Y :3.2 #0.08 @hello_buddy
+▁HE L LO ▁BU D D Y :3.2 #0.08 @hello_buddy_alt
+▁HE LL O ▁BO D Y :2.8 #0.12 @hello_body

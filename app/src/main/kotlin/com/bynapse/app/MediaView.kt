@@ -22,7 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun MediaView(media: String, video: Boolean, expanded: Boolean) {
+fun MediaView(media: String, video: Boolean, expanded: Boolean, audio: Boolean = false,
+              autoPlay: Boolean = false, onComplete: () -> Unit = {}) {
     val context = LocalContext.current
     val result by produceState<Result<ByteArray>?>(null, media, expanded) {
         value = null
@@ -34,7 +35,7 @@ fun MediaView(media: String, video: Boolean, expanded: Boolean) {
         when {
             result == null -> CircularProgressIndicator(Modifier.size(24.dp))
             data == null -> Text("Unavailable")
-            video && expanded -> key(media) { Player(data) }
+            (video || audio) && expanded -> key(media) { Player(data, audio, autoPlay, onComplete) }
             else -> {
                 val image by produceState<android.graphics.Bitmap?>(null, data) {
                     value = withContext(Dispatchers.IO) { BitmapFactory.decodeByteArray(data, 0, data.size) }
@@ -59,7 +60,7 @@ private class ClipData(private val bytes: ByteArray) : MediaDataSource() {
 }
 
 @Composable
-private fun Player(data: ByteArray) {
+private fun Player(data: ByteArray, audio: Boolean, autoPlay: Boolean, onComplete: () -> Unit) {
     val player = remember { MediaPlayer() }
     var playing by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
@@ -67,11 +68,14 @@ private fun Player(data: ByteArray) {
     var ratio by remember { mutableFloatStateOf(9f / 16) }
     DisposableEffect(player) {
         player.setOnErrorListener { _, _, _ -> failed = true; true }
-        player.setOnCompletionListener { playing = false }
+        player.setOnCompletionListener { playing = false; onComplete() }
         player.setOnPreparedListener {
             if (it.videoHeight > 0) ratio = it.videoWidth.toFloat() / it.videoHeight
             ready = true
-            it.seekTo(0)
+            if (autoPlay) {
+                it.start()
+                playing = true
+            } else it.seekTo(0)
         }
         runCatching {
             player.setDataSource(ClipData(data))
@@ -80,7 +84,7 @@ private fun Player(data: ByteArray) {
         onDispose { player.release() }
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        AndroidView({ context ->
+        if (!audio) AndroidView({ context ->
             SurfaceView(context).apply {
                 holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) { runCatching { player.setDisplay(holder) } }

@@ -60,7 +60,7 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
                 !s.ready || phase == Phase.Idle && s.status != "Ready" -> s.status
                 phase != Phase.Idle -> phase.hint
                 s.hindi && s.voices.getOrDefault("hi-IN", 0) == 0 -> "Hindi replies appear on screen. No offline Hindi voice installed."
-                handsFree -> if (s.hindi) "या “Hey Buddy” कहें" else "Or say “Hey Buddy”"
+                handsFree -> if (s.hindi) "“Hey Buddy” कहें और बीप के बाद बोलें" else "Say “Hey Buddy”, then speak after the beep"
                 s.hindi -> "“मेरी चाबी दराज़ में है”"
                 else -> "Try “Remember my keys are in the drawer”"
             }

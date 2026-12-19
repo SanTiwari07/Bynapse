@@ -34,9 +34,14 @@ class WakeActivity : ComponentActivity() {
                 return@thread
             }
 
-            val root = File(getExternalFilesDir(null), "wake")
-            val posFiles = File(root, "pos").listFiles { f -> f.extension == "pcm" }.orEmpty().sortedBy { it.name }
-            val negFiles = File(root, "neg").listFiles { f -> f.extension == "pcm" }.orEmpty().sortedBy { it.name }
+            requireNotNull(getExternalFilesDir("wake"))
+            fun clips(folder: String): List<File> {
+                val dir = requireNotNull(getExternalFilesDir("wake/$folder"))
+                return requireNotNull(dir.listFiles()) { "Unable to read wake fixtures" }
+                    .filter { it.extension == "pcm" }.sortedBy { it.name }
+            }
+            val posFiles = clips("pos")
+            val negFiles = clips("neg")
 
             var posHits = 0
             val plainDelaysMs = mutableListOf<Long>()

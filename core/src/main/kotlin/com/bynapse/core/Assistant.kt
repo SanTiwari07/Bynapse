@@ -26,6 +26,8 @@ data class Reply(
     val capture: String? = null,
     val seconds: Int = VideoCommand.DEFAULT,
     val packingReview: Boolean = false,
+    val playBack: Boolean = false,
+    val identifyItems: Boolean = false,
     /** Content-free decision from the memory verifier, absent on non-generative routes. */
     val verification: String? = null,
 )
@@ -301,15 +303,23 @@ class Assistant(
         val sentences = SentenceStream()
         val spoken = StringBuilder()
         var unknown = false
+        var wrong = false
         fun check(sentence: String): Boolean {
             if (sentence.trim().uppercase().startsWith("UNKNOWN") || guard.containsValue(spoken.toString() + sentence)) { unknown = true; return false }
+            if (Capability.wrong(sentence)) { wrong = true; return false }
             spoken.append(sentence)
             speak(sentence.trim())
             return true
         }
         phone.generate(system, prompt) { piece -> sentences.add(piece).all(::check) }
         if (interrupted()) return Reply(spoken.toString().trim().ifEmpty { "…" }, route, usedCloud = web != null, note = "Stopped")
-        if (!unknown) sentences.rest()?.let(::check)
+        if (!unknown && !wrong) sentences.rest()?.let(::check)
+        if (wrong) {
+            // Replace what the model got wrong about the app before it is spoken.
+            val line = Capability.help(language)
+            speak(line)
+            return Reply("$spoken $line".trim(), route, usedCloud = web != null)
+        }
         if (unknown || spoken.isBlank()) {
             val line = say(language, Line.UNKNOWN)
             speak(line)
@@ -379,8 +389,10 @@ class Assistant(
             if (interrupted()) return Reply("…", route, usedCloud = true, note = "Stopped")
             if (result is CloudResult.CutOff) return finishOnPhone(user, language, route, result.heard, speak)
             val answer = result as? CloudResult.Answer ?: continue
-            if (!answer.alreadySpoken) speak(answer.text)
-            return Reply(answer.text, route, usedCloud = true, note = if (verdict.dropped) "Private part removed before sending" else null)
+            // The cloud voice has already been heard. Text can still be corrected first.
+            val text = if (!answer.alreadySpoken && Capability.wrong(answer.text)) Capability.help(language) else answer.text
+            if (!answer.alreadySpoken) speak(text)
+            return Reply(text, route, usedCloud = true, note = if (verdict.dropped) "Private part removed before sending" else null)
         }
         // Out of budget or the model failed: the phone can still read the search results.
         return onPhone(user, language, Route.CHAT, speak, web?.text).copy(route = route, note = "Answered on the phone")
@@ -516,7 +528,8 @@ class Assistant(
 
     companion object {
         const val PERSONA = "You are Buddy, a warm, friendly voice assistant in a pair of smart glasses. " +
-            "Your replies are spoken aloud, so never use lists, symbols or emoji. Say names, places and times exactly as the user gave them. Never invent facts about the user."
+            "Your replies are spoken aloud, so never use lists, symbols or emoji. Say names, places and times exactly as the user gave them. Never invent facts about the user. " +
+            "This app takes photos and records video, the screen and voice when asked. Never say it cannot, and never say you did it yourself."
 
         private val SUBJECTS = setOf("meeting", "flight", "train", "appointment", "birthday", "dinner", "lunch", "party", "call", "class", "interview", "bus", "exam")
         private val SAME = mapOf("मीटिंग" to "meeting", "फ्लाइट" to "flight", "ट्रेन" to "train", "बर्थडे" to "birthday", "क्लास" to "class", "डिनर" to "dinner")

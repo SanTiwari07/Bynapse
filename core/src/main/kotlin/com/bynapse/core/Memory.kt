@@ -21,7 +21,8 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     fun publicFacts(): List<Fact> = all().filterNot { it.localOnly }
     fun privateFacts(): List<Fact> = all().filter { it.isPrivate }
     fun on(dates: ClosedRange<LocalDate>): List<Fact> = all().filter { it.date(zone) in dates }
-    fun today(): LocalDate = Instant.ofEpochMilli(clockMs()).atZone(zone).toLocalDate()
+    internal fun now() = Instant.ofEpochMilli(clockMs()).atZone(zone)
+    fun today(): LocalDate = now().toLocalDate()
 
     private val local = mutableListOf<Event>()
     private val qa = mutableListOf<QaEntry>()
@@ -35,7 +36,8 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     @Synchronized fun recordQa(user: String, buddy: String, at: Long = clockMs()) {
         val u = user.trim()
         val b = buddy.trim()
-        if (u.isEmpty() || b.isEmpty()) return
+        // Saved answers return to the model as its own words, so one false refusal would teach it the next.
+        if (u.isEmpty() || b.isEmpty() || Capability.wrong(b)) return
         qa += QaEntry(u, b, at)
         while (qa.size > 200) qa.removeAt(0)
     }
@@ -121,6 +123,11 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
             require(labels.isEmpty() && media.isEmpty() && !privateCapture)
             return requireNotNull(applyAction(source, text, kind, changes, ocr = ocr)) { "Action rejected by policy" }
         }
+        if (kind == "screen" || kind == "voice") {
+            require(source == kind.replaceFirstChar(Char::uppercase) && media.isNotBlank())
+            require(changes.isEmpty() && (kind == "screen" || labels.isEmpty()) && ocr.isEmpty())
+            return Event(newId(), at, source, text, kind, labels = labels.distinct(), media = media, isPrivate = true).also { local += it }
+        }
         require(kind in setOf("photo", "video") && changes.isEmpty())
         require(source == "Camera" || source == kind.replaceFirstChar(Char::uppercase))
         return Event(newId(), at, source, text, kind, changes, labels.distinct(), ocr, media,
@@ -185,6 +192,7 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
                 it.optString("source", "Unknown"), it.optString("previous"))
         }
         val restoredQa = qaRows.map { QaEntry(it.getString("u"), it.getString("b"), it.optLong("at", 0L)) }
+            .filterNot { Capability.wrong(it.buddy) }
         local.clear()
         local.addAll(restored)
         facts.clear()

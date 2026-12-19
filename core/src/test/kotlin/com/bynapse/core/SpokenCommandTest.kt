@@ -65,9 +65,87 @@ class SpokenCommandTest {
             "Do a screen recording for 12 seconds", "Record my screen for twelve seconds",
             "Start recording my screen for 12 seconds")) {
             val result = ask(text)
-            assertNull(text, result.capture)
-            assertEquals(text, Route.RECALL, result.route)
-            assertTrue(text, "camera" in result.text && "12" in result.text)
+            assertEquals(text, "screen", result.capture)
+            assertEquals(text, Route.READ_SCENE, result.route)
+            assertEquals(text, 12, result.seconds)
+        }
+    }
+
+    @Test fun screenItemRequestsKeepTheirDurationAndRunLocally() {
+        val requests = listOf(
+            "Hey Buddy, do a screen recording of twelve seconds and identify all the items.",
+            "do a screen recording of 12 seconds and identify all the items",
+            "Record my screen for 12 seconds and then identify the objects on my screen",
+            "to a screen recording of 12 second find all the items",
+            "Do a twelve-second screen recording and list the items in it",
+        )
+        for (connected in listOf(false, true)) {
+            online = connected
+            for (text in requests) {
+                val reply = ask(text)
+                assertEquals(text, "screen", reply.capture)
+                assertEquals(text, 12, reply.seconds)
+                assertTrue(text, reply.identifyItems)
+                assertFalse(text, reply.packingReview)
+            }
+        }
+        assertFalse(ask("Record my screen for 12 seconds").identifyItems)
+        assertTrue(ask("Record my screen and identify items and play it back").playBack)
+        for (time in listOf("31", "1.5", "12 seconds or 3", "zero")) {
+            assertNull(ask("Do a screen recording of $time seconds and identify all the items").capture)
+        }
+        assertNull(VideoCommand.recording("Don't record my screen and identify all items"))
+        val clip = memory.record("Screen", "Screen recording", "screen", media = "b",
+            labels = listOf("bottle", "laptop", "bottle"))
+        memory.load(memory.toJson())
+        assertTrue(clip.isPrivate)
+        assertTrue(memory.retrieveEvents("laptop").isEmpty())
+        assertTrue(VisualPacking.candidates(clip).isEmpty())
+        assistant.focus(clip)
+        for (q in listOf("What did you see?", "Identify all the items", "List items in my screen recording")) {
+            val answer = ask(q)
+            assertEquals(q, listOf(clip.id), answer.evidence)
+            assertTrue(q, "bottle, laptop" in answer.text)
+        }
+        assertEquals("photo", ask("Click a photo and identify all items").capture)
+    }
+
+    @Test fun deviceRecordingsAndPlaybackStayLocal() {
+        for (connected in listOf(false, true)) {
+            online = connected
+            assertEquals("photo", ask("Hey Buddy click a photo").capture)
+            assertEquals("screen", ask("Hey Buddy do a screen recording").capture)
+            assertEquals(12, ask("Hey Buddy do screen recording of 12 seconds").seconds)
+            assertEquals(12, ask("Do a 12-second screen recording").seconds)
+            assertEquals("voice", ask("Hey Buddy do voice recording").capture)
+            assertEquals("voice", ask("do an audio recording").capture)
+            val request = ask("Record my voice for twelve seconds and play it back")
+            assertEquals("voice", request.capture)
+            assertEquals(12, request.seconds)
+            assertTrue(request.playBack)
+        }
+        assertFalse(ask("Play my last voice recording").playBack)
+        val voice = memory.record("Voice", "Voice recording", "voice", media = "a")
+        val screen = memory.record("Screen", "Screen recording", "screen", media = "b")
+        memory.load(memory.toJson())
+        assertTrue(memory.events().all { it.isPrivate })
+        assertEquals(listOf(voice.id), ask("Hey Buddy play my voice recording").evidence)
+        assertEquals(listOf(screen.id), ask("Play it back").evidence)
+        assertTrue(ask("Play back my last screen recording").playBack)
+        assertEquals(listOf("b"), memory.erase(setOf(screen.id)))
+        assertFalse(ask("play my screen recording").playBack)
+    }
+
+    @Test fun invalidOrIndirectDeviceRequestsNeverStartRecorders() {
+        for (q in listOf("record my voice for 31 seconds", "do screen recording of 1.5 seconds",
+            "do voice recording for 0 seconds", "record my screen for 2 minutes",
+            "record my screen for 12", "do screen recording of 5 seconds or 8 seconds")) {
+            assertNull(q, ask(q).capture)
+        }
+        for (q in listOf("do not record my voice", "how do I record my screen", "stop screen recording",
+            "I said record my voice", "record my screen without permission", "play my voice recording")) {
+            assertNull(q, VideoCommand.recording(q))
+            assertNull(q, VideoCommand.seconds(q))
         }
     }
 

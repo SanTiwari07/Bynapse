@@ -29,7 +29,8 @@ private val stamp = DateTimeFormatter.ofPattern("d MMM · h:mm a", Locale.ENGLIS
 internal fun Event.stamp() = "$source  ·  ${stamp.format(Instant.ofEpochMilli(at))}"
 
 private val categories = mapOf("All" to "", "Notes" to "note", "Objects" to "object",
-    "Packing" to "packing", "Photos" to "photo", "Videos" to "video", "Private" to "private")
+    "Packing" to "packing", "Photos" to "photo", "Videos" to "video",
+    "Voice" to "voice", "Screen" to "screen", "Private" to "private")
 
 private fun Event.matches(category: String, query: String): Boolean {
     if (category != "" && kind != category && !(category == "private" && isPrivate)) return false

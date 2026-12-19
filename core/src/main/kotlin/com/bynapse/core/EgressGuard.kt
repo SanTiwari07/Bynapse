@@ -384,7 +384,7 @@ class EgressGuard(private val vault: SecretVault) {
             val joined = words.joinToString(" ", " ", " ")
             if (SECRET_PHRASES.any { " $it " in joined }) return true
             // "For 15 seconds" otherwise sounds like 415 to the homophone detector.
-            val numericText = if (VideoCommand.seconds(text) != null || VideoCommand.screenSeconds(text) != null)
+            val numericText = if (VideoCommand.seconds(text) != null || VideoCommand.recording(text) != null)
                 DURATION.replace(SpokenDigits.normalize(text), " ") else text
             if (SpokenDigits.runs(numericText).none { it.digits.length >= 3 && (it.strong || it.digits.length >= 4) }) return false
             return words.any { it in PIN_MISHEARD || it in ACCOUNT_WORDS } ||

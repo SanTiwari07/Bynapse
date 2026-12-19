@@ -160,7 +160,37 @@ private class Detector(context: Context) : AutoCloseable {
 
 internal data class VisualResult(val id: String, val labels: List<String>, val text: String)
 
+private fun detectItems(context: Context, frames: List<Bitmap>): List<String> =
+    Detector(context).use { detector ->
+        // Bound the extra passes on a long clip to its start, middle and end.
+        val detected = frames.mapIndexed { index, frame ->
+            detector.detect(frame, index == 0 || index == frames.size / 2 || index == frames.lastIndex)
+        }
+        // A low confidence guess on just one video frame is often motion noise.
+        // Keep strong, fleeting observations and any weaker ones seen twice.
+        val appearances = detected.flatMap { it.keys }.groupingBy { it }.eachCount()
+        visualLabels(detected.map { frame ->
+            frame.filter { (name, score) ->
+                frames.size < 3 || score >= .55f || appearances.getValue(name) >= 2
+            }.keys.toList()
+        })
+    }
+
+// Screen recordings stay private. Only run the local object detector on an explicit
+// request. Do not OCR screen contents or send any pixels to a model service.
+internal fun screenItems(context: Context, recording: ParcelFileDescriptor): List<String> {
+    val frames = videoFrames(recording, screen = true)
+    return detectItems(context, frames)
+}
+
 internal fun rememberVideo(context: Context, recording: ParcelFileDescriptor): VisualResult {
+    val samples = videoFrames(recording, screen = false)
+    Os.lseek(recording.fileDescriptor, 0, OsConstants.SEEK_SET)
+    val bytes = ParcelFileDescriptor.AutoCloseInputStream(recording.dup()).use { it.readBytes() }
+    return saveVisual(context, bytes, samples.first(), samples)
+}
+
+private fun videoFrames(recording: ParcelFileDescriptor, screen: Boolean): List<Bitmap> {
     val samples = mutableListOf<Bitmap>()
     var cover: Bitmap? = null
     MediaMetadataRetriever().use { decoder ->
@@ -173,17 +203,14 @@ internal fun rememberVideo(context: Context, recording: ParcelFileDescriptor): V
                 val timeUs = ms * 10 * (segment * 100 + offset) / segments
                 val frame = decoder.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960) ?: continue
                 if (cover == null) cover = frame
-                if (frame.clearFrame()) {
+                if (screen || frame.clearFrame()) {
                     samples += frame
                     break
                 }
             }
         }
     }
-    Os.lseek(recording.fileDescriptor, 0, OsConstants.SEEK_SET)
-    val bytes = ParcelFileDescriptor.AutoCloseInputStream(recording.dup()).use { it.readBytes() }
-    val bestCover = samples.firstOrNull() ?: requireNotNull(cover)
-    return saveVisual(context, bytes, bestCover, samples.ifEmpty { listOf(bestCover) })
+    return samples.ifEmpty { listOf(requireNotNull(cover)) }
 }
 
 internal fun rememberPhoto(context: Context, frame: Bitmap): VisualResult =
@@ -195,20 +222,7 @@ private fun saveVisual(context: Context, bytes: ByteArray, cover: Bitmap, frames
         mediaFile(context, id).writeBytes(bytes)
         mediaFile(context, id, true).writeBytes(cover.resize(240).jpeg())
         val labels = runCatching {
-            Detector(context).use { detector ->
-                // Bound the extra passes on a long clip to its start, middle and end.
-                val detected = frames.mapIndexed { index, frame ->
-                    detector.detect(frame, index == 0 || index == frames.size / 2 || index == frames.lastIndex)
-                }
-                // A low confidence guess on just one video frame is often motion noise.
-                // Keep strong, fleeting observations and any weaker ones seen twice.
-                val appearances = detected.flatMap { it.keys }.groupingBy { it }.eachCount()
-                visualLabels(detected.map { frame ->
-                    frame.filter { (name, score) ->
-                        frames.size < 3 || score >= .55f || appearances.getValue(name) >= 2
-                    }.keys.toList()
-                })
-            }
+            detectItems(context, frames)
         }.onFailure { android.util.Log.w("Visual", "Object detector unavailable", it) }.getOrDefault(emptyList())
         // Visible text is inert metadata only. It never enters the assistant's command parser.
         val lines = linkedSetOf<String>()

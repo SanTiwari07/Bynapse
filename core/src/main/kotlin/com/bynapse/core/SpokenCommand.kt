@@ -4,7 +4,7 @@ package com.bynapse.core
  * item separators and the original transcript for privacy checks and memory. */
 internal object SpokenCommand {
     private val whitespace = Regex("""\s+""")
-    private const val WAKE = """(?:(?:hey|hi|hello|ok|okay) )?buddy|(?:(?:हे|हाय|हेलो|ओके) )?बडी"""
+    private const val WAKE = """buddy|(?:hey|hay|hi|hello|ok|okay|he)[ ,]*(?:buddy|body|buddies|baddy|badi|budi|birdie)|(?:mchaybuddy|hallowuddy)|(?:(?:हे|हाय|हेलो|ओके) )?बडी"""
     private const val POLITE = """please|kindly|pls|plz|प्लीज|प्लीज़|कृपया|zara|jara|ज़रा|जरा"""
     private const val REQUEST = """(?:can|could|would|will) you|i(?:'d like| want| need) you to|go ahead and|kya (?:tum|aap)|mere liye|ek baar|क्या (?:तुम|आप)|मेरे लिए|एक बार"""
     private val prefix = Regex("""^(?:(?:$WAKE|$POLITE|$REQUEST)[ ,.!?।]+)+""")

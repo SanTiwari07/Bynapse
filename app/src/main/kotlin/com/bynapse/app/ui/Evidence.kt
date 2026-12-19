@@ -27,6 +27,8 @@ private val Event.title get() = when (kind) {
     "packing" -> "Packing"
     "photo" -> "Photo"
     "video" -> "Video"
+    "voice" -> "Voice recording"
+    "screen" -> "Screen recording"
     else -> "Note"
 }
 
@@ -44,6 +46,10 @@ internal fun Evidence(state: ScreenState, actions: ScreenActions, ids: List<Stri
         ids.distinct().mapNotNull(byId::get)
     }
     val first = evidence.firstOrNull() ?: return
+    if (first.isRecording && evidence.size == 1) {
+        Button({ actions.play(first) }, enabled = state.canAsk) { Text("Play ${first.kind} recording") }
+        return
+    }
     var open by remember(ids, expanded) { mutableStateOf(expanded) }
     val plain = first.kind == "note" && !open
     val surface = if (plain) Modifier else Modifier.tile().padding(14.dp)
@@ -95,7 +101,7 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
     var revealed by remember(event) { mutableStateOf(false) }
     LaunchedEffect(focus) { if (!focus) revealed = false }
     val masked = event.isPrivate && !(revealed && focus)
-    val visual = event.media.isNotBlank()
+    val visual = event.media.isNotBlank() && !event.isRecording
     val related = remember(events, event) {
         val links = event.links()
         if (event.isPrivate || links.isEmpty()) emptyList()
@@ -116,7 +122,7 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
             }
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (event.isPrivate) "Private" else event.title, color = Mint, fontSize = 14.sp,
+                    Text(if (event.isPrivate && !event.isRecording) "Private" else event.title, color = Mint, fontSize = 14.sp,
                         fontWeight = FontWeight.Medium)
                     if (!masked && (corrected || updated)) {
                         Text(if (corrected) "Corrected" else "Updated",
@@ -135,7 +141,7 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
             Glyph(Mark.Lock, Cyan, 18.dp)
             Text(if (masked) "Tap to show" else "Tap to hide", Modifier.padding(start = 8.dp))
         }
-        if (!masked && visual) Labels(event.labels)
+        if (!masked && (visual || event.kind == "screen")) Labels(event.labels)
         if (open) {
             if (!masked) {
                 Text(event.text, Modifier.padding(vertical = 6.dp), fontSize = 17.sp, lineHeight = 25.sp)
@@ -163,7 +169,8 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (!masked) {
                     if (visual) TextButton({ viewing = true }) { Text("View evidence") }
-                    if (event.kind == "packing") TextButton(openPacking) { Text("Edit list") }
+                    if (event.isRecording) TextButton({ actions.play(event) }) { Text("Play recording") }
+                    else if (event.kind == "packing") TextButton(openPacking) { Text("Edit list") }
                     else TextButton({ editing = true }) { Text(if (visual) "Edit labels" else "Edit") }
                 }
                 Spacer(Modifier.weight(1f))

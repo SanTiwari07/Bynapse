@@ -73,7 +73,16 @@ object Router {
     private val EXPLAIN = words("why explain kyun kyon samjhao क्यों समझाओ समझाइए")
     private val NOW = words("today now aaj abhi latest current आज अभी")
     private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "paas mein", "आस पास", "के पास", "पास में")
-    private val history = Regex("""(?:show|list|open|read) (?:me )?(?:my |the )?(?:saved memories|memories|history)|(?:meri |मेरी )?(?:history|हिस्ट्री) (?:dikhao|दिखाओ)""")
+    private val history = Regex("""(?:meri |मेरी )?(?:history|हिस्ट्री) (?:dikhao|दिखाओ)""")
+    private val savedOverview = Regex(
+        """(?:(?:tell|show|remind) me )?(?:what(?: all)?|everything|all)(?: (?:did|do|have|has|is|s))? """ +
+            """(?:(?:i|you|we)(?: have| ve| had)? )?(?:been )?(?:stored?|saved?|remember(?:ed)?|kept|recorded|told you)""" +
+            """(?: (?:about me|for me|in (?:your |my )?memory|so far|till now|today|yesterday|this week|last week|recently))*|""" +
+            """(?:(?:have|did) i|i (?:have|ve)|have you|you have) (?:stored?|saved?)(?: today| so far)?|""" +
+            """(?:what(?: is| s|s) in (?:your |my )?memory|what do you know about me|my (?:saved )?(?:memories|history|notes)|""" +
+            """(?:show|read|list|open)(?: me)? (?:all )?(?:my |the )?(?:saved )?(?:notes|memories|history|items i saved))|""" +
+            """(?:maine|मैंने|tumne|तुमने) (?:kya|क्या)(?: kya| क्या)? (?:save|store|yaad|सेव|स्टोर|याद) (?:kiya|rakha|किया|रखा)(?: hai| है)?""",
+    )
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
 
@@ -97,9 +106,10 @@ object Router {
         }
         val command = SpokenCommand.body(text)
         return when {
-            history.matches(command) -> Route.HISTORY
+            history.matches(command) || savedOverview.matches(SpokenDigits.tokens(command).joinToString(" ")) -> Route.HISTORY
             SceneCommand.capture(command) != null -> Route.READ_SCENE
-            command.startsWith("remember ") && !any(QUESTION) -> Route.REMEMBER
+            (command.startsWith("remember ") || command.startsWith("save that ") ||
+                command.startsWith("store that ")) && !any(QUESTION) -> Route.REMEMBER
             !asks && (any(KEEP) || KEEP_PHRASES.any { it in padded } || any(CORRECTION)) -> Route.REMEMBER
             !asks && (" i live " in padded || " i work " in padded || " i prefer " in padded || " i like " in padded) -> Route.REMEMBER
             asks && any(SAVED) && any(MINE) -> Route.HISTORY

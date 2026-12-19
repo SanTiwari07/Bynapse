@@ -42,6 +42,8 @@ data class ScreenState(
     val review: Event? = null, val duration: Int = 10,
     val analysing: Boolean = false,
     val cameraMode: String = "sign",
+    val recording: String? = null, val recordingSeconds: Int = 0, val recordingStart: Long = 0,
+    val identifyingItems: Boolean = false, val savingRecording: Boolean = false, val player: Event? = null,
     val looking: Boolean = false, val reading: Boolean = false,
 ) {
     val canAsk get() = ready && !busy && !listening
@@ -52,6 +54,8 @@ data class ScreenActions(
     val setHindi: (Boolean) -> Unit, val setHandsFree: (Boolean) -> Unit,
     val forget: (Int) -> Unit, val camera: () -> Unit,
     val openPreview: (PreviewView) -> Unit, val releasePreview: () -> Unit,
+    val stopRecording: () -> Unit = {}, val cancelRecording: () -> Unit = {},
+    val play: (Event) -> Unit = {}, val closePlayer: () -> Unit = {},
     val scan: () -> Unit = {}, val dismissScan: () -> Unit = {},
     val change: (List<Change>, String) -> Unit = { _, _ -> },
     val addFromHistory: (List<Change>, Event) -> Unit = { _, _ -> },
@@ -152,6 +156,19 @@ fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
             }
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 val openPacking = { page = Page.Packing; typing = false }
+                if (state.recording != null) {
+                    RecordingPanel(state, actions)
+                    return@Column
+                }
+                state.player?.let { event ->
+                    AlertDialog(onDismissRequest = actions.closePlayer,
+                        title = { Text(event.text) },
+                        text = {
+                            com.bynapse.app.MediaView(event.media, event.kind == "screen", true,
+                                audio = event.kind == "voice", autoPlay = true, onComplete = actions.closePlayer)
+                        },
+                        confirmButton = { TextButton(actions.closePlayer) { Text("Close") } })
+                }
                 if (state.scanText != null) ScanReview(state, actions)
                 if (state.looking && state.cameraMode in setOf("photo", "video")) {
                     Capture(state.cameraMode == "video", state.duration, actions.closeCamera, actions.saveMedia, actions.analysing)
@@ -184,6 +201,43 @@ fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
                 if (!typing) Navigation(if (page == Page.Log) returnPage else page) { page = it }
             }
         }
+    }
+}
+
+@Composable
+private fun RecordingPanel(state: ScreenState, actions: ScreenActions) {
+    val voice = state.recording == "voice"
+    val started = state.recordingStart
+    var elapsed by remember(started) { mutableLongStateOf(0L) }
+    LaunchedEffect(started) {
+        if (started > 0) while (true) {
+            elapsed = android.os.SystemClock.elapsedRealtime() - started
+            kotlinx.coroutines.delay(100)
+        }
+    }
+    BackHandler { if (started > 0) actions.stopRecording() }
+    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Glyph(if (voice) Mark.Talk else Mark.Phone, Mint, 44.dp)
+        Spacer(Modifier.height(16.dp))
+        Text(if (voice) "Voice recording" else "Screen recording", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(16.dp))
+        if (started > 0) {
+            Text("●  REC   ${(state.recordingSeconds - elapsed / 1000).coerceAtLeast(0)}s",
+                color = Color(0xffff8d91), style = MaterialTheme.typography.headlineMedium)
+            LinearProgressIndicator(progress = { (elapsed / (state.recordingSeconds * 1000f)).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp))
+            Text(if (voice) "Speak now. Keep Buddy open." else "Silent video · Switch apps to show your screen.", color = Steel)
+            Row(Modifier.padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(actions.cancelRecording) { Text("Discard") }
+                Button(actions.stopRecording, enabled = elapsed >= 750) { Text("Stop and save") }
+            }
+        } else Text(when {
+            state.savingRecording && state.identifyingItems -> "Identifying items on this phone…"
+            state.savingRecording -> "Saving on this phone…"
+            voice -> "Getting the microphone ready…"
+            else -> "Waiting for screen sharing…"
+        }, color = Steel)
     }
 }
 

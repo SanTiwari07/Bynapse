@@ -26,6 +26,7 @@ import com.bynapse.core.VisualPacking
 import com.bynapse.core.Change
 import com.bynapse.core.Personal
 import com.bynapse.core.visualSummary
+import com.bynapse.core.screenItems
 import com.bynapse.core.Language
 import com.bynapse.core.Look
 import com.bynapse.core.Memory
@@ -83,7 +84,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     private var canWrite = true
     private val worker = Executors.newSingleThreadExecutor()
     private var file = MemoryFile(context, memoryName)
-    private var memory = Memory()
+    private var memory = Memory(java.time.ZoneId.systemDefault())
     private var guard = EgressGuard(SecretVault())
     @Volatile private var offline = false
 
@@ -161,7 +162,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             review = null
             awaitingReviewVoice = false
             analysing = false
-            memory = Memory()
+            memory = Memory(java.time.ZoneId.systemDefault())
             guard = EgressGuard(SecretVault())
             facts = emptyList()
             offline = forceOffline
@@ -235,7 +236,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
                     (VisualPacking.addRequest(text) || VideoCommand.decision(text) != null)) {
                     Reply("That review has closed. Nothing changed.", Route.RECALL, false).also { speak(it.text) }
                 } else if (capture != null && VisualPacking.asksForList(text.lowercase().trimEnd('?', '.', '।')) && !add &&
-                    VideoCommand.seconds(text) == null && !EgressGuard.mentionsSecret(text) &&
+                    VideoCommand.seconds(text) == null && !VideoCommand.isDeviceRequest(text) && !EgressGuard.mentionsSecret(text) &&
                     !Regex("""\b(?:take|capture|click|snap|shoot)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
                     guard.inspect(text)
                     // A plain video review can describe every detection. Only packing
@@ -383,6 +384,47 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             lines.removeAll { it.reply?.evidence?.contains(event.id) == true }
         }
         persist()
+    }
+
+    internal fun saveRecording(kind: String, file: android.os.ParcelFileDescriptor, lengthMs: Long,
+                               identifyItems: Boolean, done: (Event?) -> Unit) = worker.execute {
+        val id = java.util.UUID.randomUUID().toString()
+        val title = kind.replaceFirstChar(Char::uppercase) + " recording"
+        var detectionFailed = false
+        val event = runCatching {
+            val labels = file.use {
+                val bytes = recordingBytes(it, kind == "screen", lengthMs)
+                check(bytes.isNotEmpty())
+                mediaFile(context, id).writeBytes(bytes)
+                if (kind == "screen" && identifyItems) runCatching { screenItems(context, it) }
+                    .onFailure { error ->
+                        detectionFailed = true
+                        android.util.Log.w("Recording", "Screen analysis failed", error)
+                    }.getOrDefault(emptyList())
+                else emptyList()
+            }
+            val row = memory.record(kind.replaceFirstChar(Char::uppercase), title, kind, labels = labels, media = id)
+            if (!persist()) {
+                memory.erase(setOf(row.id))
+                refresh()
+                error("Recording index unavailable")
+            }
+            assistant.focus(row)
+            row
+        }.onFailure {
+            deleteMedia(context, id)
+            android.util.Log.w("Recording", "Save failed", it)
+        }.getOrNull()
+        val message = when {
+            event == null -> "Couldn’t save the recording."
+            detectionFailed -> "Screen recording saved. I couldn’t analyse the frames."
+            identifyItems && event.labels.isEmpty() -> "Screen recording saved. I couldn’t identify any items clearly."
+            identifyItems -> "Screen recording saved. " + event.screenItems()
+            else -> "$title saved on this phone."
+        }
+        lines += Line(title, Reply(message, Route.RECALL, false, evidence = listOfNotNull(event?.id)), null)
+        if (identifyItems && !busy && !speaking) mouth.say(message)
+        done(event)
     }
 
     fun saveMedia(kind: String, at: Long, media: String, labels: List<String>, ocr: String,
@@ -546,7 +588,9 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
 
     private companion object {
         val COMMON_HINTS = listOf("Buddy", "PIN", "OTP", "ATM PIN", "UPI PIN", "I packed", "I unpacked",
-            "second recording", "do a recording", "record a video", "click photo", "find items", "search items",
+            "second recording", "do a recording", "record a video", "click photo", "click a photo", "screen recording", "voice recording", "record my screen",
+            "do a screen recording", "start screen recording", "what time is it", "current time",
+            "today's date", "what have I stored", "what did I save", "record my voice", "play it back", "find items", "search items",
             "recording kar do", "photo kheecho", "packing list",
             "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
         val WITH_PERSON = Regex("""\bwith\s+([\p{L}\p{M}]+)""", RegexOption.IGNORE_CASE)

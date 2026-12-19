@@ -2,6 +2,8 @@ package com.bynapse.app
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -26,10 +28,12 @@ import kotlinx.coroutines.delay
 /** Retain the model across rotations without retaining an activity or starting it in debug probes. */
 class BynapseApplication : Application() {
     internal val buddy by lazy { Buddy(this) }
+    internal val recording by lazy { DeviceRecording(this) }
 }
 
 class MainActivity : ComponentActivity() {
     private val buddy get() = (application as BynapseApplication).buddy
+    private val recording get() = (application as BynapseApplication).recording
     private lateinit var ears: Ears
     private lateinit var heyBuddy: HeyBuddy
     private var wakes by mutableIntStateOf(0)
@@ -46,7 +50,19 @@ class MainActivity : ComponentActivity() {
     private var scanText by mutableStateOf<String?>(null)
     private var lookLanguage = Language.ENGLISH
     private lateinit var eyes: Eyes
-    private val askForMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private var micAllowed by mutableStateOf(false)
+    private val askForMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micAllowed = granted
+        if (!granted && recording.request?.capture == "voice") recording.finish("Microphone access is required to record.")
+    }
+    private val shareScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (recording.request?.capture != "screen") return@registerForActivityResult
+        if (result.resultCode != RESULT_OK || result.data == null) {
+            recording.finish("Screen sharing cancelled.")
+        } else runCatching {
+            startForegroundService(Intent(this, ScreenRecordingService::class.java).putExtra("grant", result.data))
+        }.onFailure { recording.finish("Screen sharing couldn’t start. Please try again.") }
+    }
     private val askForCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) looking = true else heard = "Allow camera access to use this option."
     }
@@ -66,12 +82,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         onScreen = true
     }
 
     /** The microphone is used only while the app is on the screen. */
     override fun onStop() {
         onScreen = false
+        recording.playing = null
+        if (!isChangingConfigurations && recording.request?.capture == "voice") {
+            if (recording.started != 0L) recording.finish() else recording.finish("Voice recording cancelled.")
+        }
         heyBuddy.stop()
         if (listening) {
             ears.cancel()
@@ -90,13 +111,25 @@ class MainActivity : ComponentActivity() {
     private fun ask(buddy: Buddy, text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), source: String = "Typed") =
         buddy.ask(text, askedAtMs, source) response@{ line ->
             val reply = line.reply ?: return@response
-            if (reply.route == Route.READ_SCENE) runOnUiThread {
-                if (onScreen && !looking) openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview)
+            if (reply.route == Route.READ_SCENE || reply.playBack) runOnUiThread {
+                if (!onScreen || looking || recording.request != null || buddy.lines.lastOrNull() !== line) return@runOnUiThread
+                when {
+                    reply.capture == "screen" || reply.capture == "voice" -> {
+                        heyBuddy.stop()
+                        recording.begin(reply)
+                        if (reply.capture == "screen") runCatching {
+                            shareScreen.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+                        }.onFailure { recording.finish("Screen sharing is unavailable.") }
+                        else if (!micAllowed) askForMic.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                    reply.playBack -> recording.playing = buddy.events.find { it.id in reply.evidence && it.isRecording }
+                    else -> openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview)
+                }
             }
         }
 
     private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10, packing: Boolean = false) {
-        if (buddy.review != null || buddy.analysing) {
+        if (buddy.analysing || (buddy.review != null && (mode == "video" || packing))) {
             android.widget.Toast.makeText(this, "Finish the current capture first.", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -161,10 +194,20 @@ class MainActivity : ComponentActivity() {
             onDispose { manager.unregisterNetworkCallback(callback) }
         }
         val speaking = buddy.speaking
-        val pending = buddy.busy || buddy.analysing || buddy.lines.lastOrNull()?.let { it.reply == null } == true
+        val request = recording.request
+        val player = recording.playing
+        val occupied = request != null || player != null
+        LaunchedEffect(request, speaking, onScreen, micAllowed) {
+            if (request?.capture == "voice" && onScreen && micAllowed && !speaking && recording.started == 0L && !recording.saving) {
+                delay(160)
+                if (recording.request === request && onScreen && !buddy.speaking) recording.start()
+            }
+        }
+        val pending = occupied || buddy.busy || buddy.analysing || buddy.lines.lastOrNull()?.let { it.reply == null } == true
         LaunchedEffect(Unit) { while (!heyBuddy.available) delay(200); wakeReady = true }
-        LaunchedEffect(handsFree, onScreen, buddy.ready, listening, pending, speaking, looking, buddy.review) {
-            if (handsFree && onScreen && buddy.ready && !listening && !pending && !speaking && !looking && buddy.review == null) heyBuddy.start() else heyBuddy.stop()
+        LaunchedEffect(handsFree, onScreen, micAllowed, buddy.ready, listening, pending, speaking, looking, buddy.awaitingReviewVoice) {
+            if (handsFree && onScreen && micAllowed && buddy.ready && !listening && !pending && !speaking &&
+                !looking && !buddy.awaitingReviewVoice) heyBuddy.start() else heyBuddy.stop()
         }
         LaunchedEffect(onScreen, online, listening, pending, speaking, buddy.lines.size, looking, buddy.review) {
             if (onScreen && buddy.review == null && !looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
@@ -176,7 +219,7 @@ class MainActivity : ComponentActivity() {
             if (wakes == 0 || !onScreen || !handsFree || listening || looking || pending || speaking) return@LaunchedEffect
             ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
             delay(120) // Let the tone finish, so the recognizer does not hear it.
-            if (onScreen && handsFree && !looking && !listening && !buddy.busy && !buddy.speaking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+            if (onScreen && handsFree && recording.request == null && recording.playing == null && !looking && !listening && !buddy.busy && !buddy.speaking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
         }
         LaunchedEffect(buddy.awaitingReviewVoice, onScreen, listening, looking, speaking, pending) {
             if (buddy.awaitingReviewVoice && onScreen && !listening && !looking && !speaking && !pending) {
@@ -203,9 +246,22 @@ class MainActivity : ComponentActivity() {
                 voices = buddy.offlineVoices().mapValues { it.value.size },
                 lines = buddy.lines.toList(), spentInr = buddy.spentInr, cloudLog = buddy.cloudLog,
                 events = buddy.events, duration = duration, review = buddy.review, cameraMode = mode, scanText = scanText,
+                recording = request?.capture, recordingSeconds = request?.seconds ?: 0, recordingStart = recording.started,
+                identifyingItems = request?.identifyItems == true,
+                savingRecording = recording.saving, player = player.takeIf { onScreen && !speaking },
                 facts = buddy.facts, looking = looking, reading = reading,
             ),
             ScreenActions(
+                stopRecording = { recording.finish() },
+                cancelRecording = { recording.finish("Recording cancelled.") },
+                play = { event ->
+                    if (!occupied && !pending && !listening && !looking && buddy.review == null) {
+                        heyBuddy.stop()
+                        buddy.hush()
+                        recording.playing = event
+                    }
+                },
+                closePlayer = { recording.playing = null },
                 talk = {
                     when {
                         pending || speaking -> buddy.hush()
