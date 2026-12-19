@@ -62,7 +62,9 @@ object Personal {
     private val possessive = Regex("^(?:my|mera|meri|mere|apna|apni|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) ")
     private val reset = Regex("(?:(?:start|create|make) (?:a )?new|reset(?: my)?|clear(?: my)?) packing (?:check)?list|nayi packing list.*|नई पैकिंग लिस्ट.*")
     private val pending = Regex("what(?:'s| is|s)? (?:still )?(?:left|remaining|pending|missing)(?: to pack| on my packing list)?|(?:have i|did i) pack(?:ed)? (?:everything|it all)|what (?:else )?do i (?:still )?need to pack|(?:show me )?my packing list|(?:packing )?(?:kya (?:baaki|baki|bachaa|bacha) hai|sab pack ho gaya)|(?:पैकिंग )?(?:क्या बाकी है|क्या बचा है|सब पैक हो गया)")
-    private val packCheck = Regex("(?:did i pack|have i packed|is) (.+?)(?: packed)?")
+    private val packCheck = Regex("(?:did i pack|have i packed|is|are) (.+?)(?: packed)?")
+    private val except = Regex("i (?:have )?packed (.+?)[,]? but (?:not|didn't pack|did not pack) (.+)")
+    private val pluralItems = setOf("keys", "glasses", "socks", "shoes", "headphones", "earbuds")
     private const val HINDI_SUBJECT = "(?:(?:maine|मैंने) )?(?:(?:meri|mera|mere|apna|apni|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) )?"
     private const val PACK = "(?:pack|पैक)"
     private val bagRules = listOf(
@@ -72,7 +74,7 @@ object Personal {
         "unpack" to Regex("(?:i removed|remove) (.+)"),
         "unpack" to Regex(HINDI_SUBJECT + "(.+?) (?:wapas |vaapas |वापस )?(?:nika+l|निकाल)(?: liya| liye| li| diya| लिया| ली| दिए| दिया)?(?: hai| है)?"),
         "unpack" to Regex(HINDI_SUBJECT + "(.+?) (?:$PACK (?:nahi|nahin|नहीं)|(?:nahi|nahin|नहीं) $PACK)(?: kiya| kiye| किया| किए)?(?: hai| है)?"),
-        "unpack" to Regex("(.+?) (?:is|are) (?:not|still not) packed(?: yet)?"),
+        "unpack" to Regex("(.+?) (?:(?:is|are) (?:not|still not)|isn't|aren't|not) packed(?: yet)?"),
         "pack" to Regex("(?:i(?:'ve| have| had)? (?:already |just )?packed|packed) (.+)"),
         "pack" to Regex("(.+?) (?:is |are )?(?:already )?packed"),
         "pack" to Regex(HINDI_SUBJECT + "(.+?) $PACK (?:kar (?:liya|li|liye|diya|di|diye)|kiya|kiye|ho gaya|कर (?:लिए|लिये|लिया|ली|दिया|दिए)|किया|हो गया)(?: hai| hain| है| हैं)?"),
@@ -123,7 +125,7 @@ object Personal {
         fun answer(value: String, ids: List<String> = emptyList()) = PersonalResult(value, evidence = ids.distinct())
         fun location(item: String, record: Record): String {
             val value = record.change.value
-            val verb = if (item.endsWith("s")) "are" else "is"
+            val verb = if (item in pluralItems) "are" else "is"
             return when (record.change.action) {
                 "give" -> say("You gave your $item to $value.", "आपने $item $value को दिया था।", "Aapne $item $value ko diya tha.")
                 else -> say("Your $item $verb $value.", "आपका $item $value है।", "Aapka $item $value hai.")
@@ -143,7 +145,8 @@ object Personal {
             if (item !in known && item !in state.places && item !in state.bag &&
                 !personalItem.containsMatchIn(s) && !s.contains(" i ") && !s.startsWith("maine ") && !s.startsWith("मैंने ")) return null
             val record = state.places[item] ?: return answer(unknown)
-            val unsupported = record.change.action == "clear" || (s.startsWith("who ") && record.change.action != "give")
+            val unsupported = record.change.action == "clear" ||
+                (s.startsWith("who ") && record.change.action != "give" && !record.change.value.startsWith("with "))
             return answer(if (unsupported) unknown else location(item, record), listOf(record.id))
         }
         val bag = state.bag
@@ -154,14 +157,17 @@ object Personal {
             val ids = bag.values.map { it.id }.asReversed()
             if (left.isEmpty()) return answer(say("Everything is packed.", "सब पैक हो गया।", "Sab pack ho gaya."), ids)
             val names = left.joinToString()
-            val summary = say(if (left.size == 1) "Only your $names is left." else "Still to pack: $names.",
+            val plural = names in pluralItems
+            val verb = if (plural) "are" else "is"
+            val pronoun = if (plural) "them" else "it"
+            val summary = say(if (left.size == 1) "Only your $names $verb left." else "Still to pack: $names.",
                 "$names पैक करना बाकी है।", "$names pack karna baaki hai.")
             val linked = left.mapNotNull { item ->
                 state.places[item]?.takeUnless { it.change.action == "clear" }?.let { item to it }
             }
             val details = linked.map { (item, record) ->
                 if (left.size == 1 && record.change.action == "place" && hindi == Language.ENGLISH)
-                    "You told me you kept it ${record.change.value}."
+                    "You told me you kept $pronoun ${record.change.value}."
                 else location(item, record)
             }
             return answer((listOf(summary) + details).joinToString(" "), linked.map { it.second.id } + ids)
@@ -170,8 +176,17 @@ object Personal {
             packCheck.matchEntire(s)?.let {
                 val item = canonical(it.groupValues[1])
                 val record = bag[item] ?: return answer(unknown)
-                return answer(if (record.change.action == "pack") "$item is packed." else "$item is still pending.", listOf(record.id))
+                val verb = if (item in pluralItems) "are" else "is"
+                val status = if (record.change.action == "pack") "packed" else "still pending"
+                return answer("Your $item $verb $status.", listOf(record.id))
             }
+        }
+        except.matchEntire(s)?.let {
+            val pending = items(it.groupValues[2], state)
+            val packed = items(it.groupValues[1], state) - pending.toSet()
+            val changes = packed.map { Change(it, "pack") } + pending.map { Change(it, "unpack") }
+            return PersonalResult("Still to pack: ${pending.joinToString()}.", changes,
+                changes.mapNotNull { change -> bag[change.item]?.id }.distinct())
         }
         for ((action, rule) in bagRules) {
             val match = rule.matchEntire(s) ?: continue

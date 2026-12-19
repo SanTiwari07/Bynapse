@@ -75,6 +75,14 @@ class PersonalTest {
         assertTrue(say("क्या बाकी है?").answer.contains("phone"))
     }
 
+    @Test fun negationOnlyAffectsTheNamedItems() {
+        say("I packed my charger and keys, but not my phone.")
+        assertEquals(mapOf("charger" to true, "keys" to true, "phone" to false), Personal.packing(events))
+        say("My keys aren't packed yet.")
+        assertEquals("Your keys are still pending.", say("Are my keys packed?").answer)
+        assertEquals(true, Personal.packing(events)["charger"])
+    }
+
     @Test fun ignoresUntrustedAndPrivateEvents() {
         say("Pack a laptop")
         events += Event("image", 2L, "Photo", "I packed a laptop", "photo",
