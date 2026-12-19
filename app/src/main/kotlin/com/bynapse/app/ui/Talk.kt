@@ -27,65 +27,106 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import kotlin.math.sin
 
-private enum class Phase(val title: String, val hint: String) {
-    Loading("Loading Buddy", ""), Idle("Tap to talk", "Ask Buddy anything"),
+internal enum class Phase(val title: String, val hint: String) {
+    Loading("Loading Buddy", ""), Idle("Tap to talk", ""),
     Listening("Listening", "Tap to finish"), Thinking("Thinking", "Tap to interrupt"),
     Speaking("Speaking", "Tap to interrupt")
 }
 
+
+
+internal fun phase(s: ScreenState) = when {
+    !s.ready -> Phase.Loading
+    s.listening -> Phase.Listening
+    s.speaking -> Phase.Speaking
+    s.busy -> Phase.Thinking
+    else -> Phase.Idle
+}
+
 @Composable
-internal fun Talk(s: ScreenState, a: ScreenActions, typing: Boolean, type: (Boolean) -> Unit) {
-    val phase = when {
-        !s.ready -> Phase.Loading
-        s.listening -> Phase.Listening
-        s.speaking -> Phase.Speaking
-        s.busy -> Phase.Thinking
-        else -> Phase.Idle
-    }
+internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
+    val phase = phase(s)
     var settings by rememberSaveable { mutableStateOf(false) }
     if (settings) SpeechSettings(s, a) { settings = false }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val compact = s.lines.isNotEmpty() || maxHeight < 340.dp
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (typing || compact) {
-                Conversation(s, Modifier.weight(1f).fillMaxWidth())
-            } else {
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Lens(phase, (this@BoxWithConstraints.maxHeight - 174.dp).coerceIn(150.dp, 288.dp), a.talk)
-                    Text(phase.title, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.8).sp,
-                        modifier = Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
-                    Text(if (phase == Phase.Idle && s.status != "Ready" || !s.ready) s.status else phase.hint, Modifier.padding(vertical = 6.dp),
-                        color = Muted, fontSize = 17.sp, textAlign = TextAlign.Center)
-                    if (s.heard.isNotBlank()) Transcript(s, Modifier.padding(vertical = 8.dp))
-                }
+        val diameter = (maxHeight - 390.dp).coerceIn(144.dp, 225.dp)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
+            Text(if (s.hindi) "नमस्ते!" else "Hi there!", Modifier.align(Alignment.Start),
+                fontSize = 27.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Lens(phase, diameter, a.talk)
+                Text(phase.title, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium)
+                val hint = if (!s.ready || phase == Phase.Idle && s.status != "Ready") s.status else phase.hint
+                if (hint.isNotBlank()) Text(hint, color = Muted, textAlign = TextAlign.Center)
+                if (s.heard.isNotBlank()) Transcript(s)
             }
-            if (compact && !typing && phase != Phase.Idle) {
-                val hint = if (s.ready) phase.title + " · " + phase.hint else s.status
-                Text(hint, Modifier.padding(horizontal = 16.dp).heightIn(max = 72.dp)
-                    .verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
-                    color = Ice, fontSize = 16.sp, textAlign = TextAlign.Center)
-            }
-            when {
-                typing -> Composer(s.canAsk, { type(false) }) { a.send(it); type(false) }
-                else -> Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    Tool(Mark.Camera, "Open camera", s.canAsk, a.camera)
-                    Row(Modifier.clip(CircleShape).background(Panel).clickable { settings = true }
-                        .heightIn(min = 48.dp).padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (s.hindi) "हिन्दी" else "English", fontSize = 16.sp, color = Ice)
-                        Glyph(Mark.Down, Steel, 19.dp)
+            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for ((mark, name) in listOf(Mark.Camera to "Read a sign", Mark.Keys to "Keyboard")) {
+                    Row(Modifier.weight(1f).clip(CircleShape)
+                        .background(Brush.verticalGradient(listOf(Mint.copy(.035f), Mint.copy(.14f))))
+                        .border(1.dp, Mint.copy(.52f), CircleShape)
+                        .clickable(enabled = s.canAsk, role = Role.Button, onClick = if (mark == Mark.Camera) a.camera else type)
+                        .heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                        val tint = if (s.canAsk) Ice else Muted
+                        Glyph(mark, tint, 20.dp)
+                        Text(name, Modifier.padding(start = 7.dp), color = tint, fontSize = 14.sp, lineHeight = 19.sp)
                     }
-                    if (compact) Lens(phase, 76.dp, a.talk)
-                    Tool(Mark.Keys, "Type a message", s.canAsk) { type(true) }
                 }
             }
+            Meter(s)
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.fillMaxWidth().tile().padding(horizontal = 14.dp, vertical = 6.dp)) {
+                if (s.handsFreeAvailable) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("“Hey Buddy”", Modifier.weight(1f))
+                        Switch(s.handsFree, a.setHandsFree)
+                    }
+                    HorizontalDivider()
+                }
+                Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable { settings = true },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Language", color = Cyan, fontSize = 15.sp)
+                        Glyph(Mark.Down, Cyan, 16.dp)
+                    }
+                    Row(Modifier.weight(1.6f).clip(CircleShape).background(Navy)) {
+                        for (hi in listOf(false, true)) {
+                            val selected = hi == s.hindi
+                            Box(Modifier.weight(1f).clip(CircleShape).background(if (selected) Color(0xFF393F62) else Navy)
+                                .clickable(role = Role.RadioButton) { a.setHindi(hi) }.semantics { this.selected = selected }
+                                .heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                                Text(if (hi) "हिन्दी" else "English", fontSize = 15.sp, color = if (selected) Ice else Muted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Chat(s: ScreenState, a: ScreenActions, typing: Boolean, type: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        if (!typing) Text("Bynapse", Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Conversation(s, Modifier.weight(1f).fillMaxWidth())
+        val phase = phase(s)
+        if (phase != Phase.Idle && !typing) {
+            Text(if (s.ready) phase.title + " · " + phase.hint else s.status,
+                Modifier.padding(horizontal = 16.dp).heightIn(max = 72.dp).verticalScroll(rememberScrollState())
+                    .semantics { liveRegion = LiveRegionMode.Polite }, color = Cyan)
+        }
+        if (typing) Composer(s.canAsk, { type(false) }) { a.send(it); type(false) }
+        else Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).tile(28.dp).padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Tool(Mark.Camera, "Read a sign", s.canAsk, a.camera)
+            Text("Ask Buddy", Modifier.weight(1f).clickable(enabled = s.canAsk) { type(true) }
+                .heightIn(min = 48.dp).padding(vertical = 12.dp, horizontal = 6.dp), color = Muted)
+            Lens(phase, 48.dp, a.talk)
         }
     }
 }
@@ -111,16 +152,16 @@ private fun Lens(phase: Phase, diameter: Dp, talk: () -> Unit) {
         val lens = if (compact) .86f else .69f
         drawCircle(Brush.radialGradient(listOf(Cyan.copy(.22f + .1f * pulse), Cyan.copy(0f)), radius = r))
         if (!compact) {
-            repeat(120) { i ->
-                rotate(i * 3f) {
-                    val major = i % 10 == 0
+            repeat(72) { i ->
+                rotate(i * 5f) {
+                    val major = i % 6 == 0
                     drawLine(if (major) Ice else Steel.copy(.48f), Offset(r, r * .055f),
                         Offset(r, r * (if (major) .126f else .088f)), 1.dp.toPx())
                 }
             }
             drawCircle(Cyan.copy(.18f + pulse * .25f), r * (.77f + pulse * .045f), style = Stroke(1.dp.toPx()))
         }
-        drawCircle(Brush.linearGradient(if (active) listOf(Ice, Cyan) else listOf(Color(0xFF205775), Navy, Color(0xFF10364A))),
+        drawCircle(Brush.linearGradient(if (active) listOf(Ice, Cyan) else listOf(Color(0xFF6866B4), Navy, Color(0xFF26504C))),
             radius = r * lens)
         drawCircle(if (spinning) Steel else Cyan, r * lens, style = Stroke(1.6.dp.toPx()))
         if (spinning) {
@@ -132,7 +173,7 @@ private fun Lens(phase: Phase, diameter: Dp, talk: () -> Unit) {
             val x = r + (i - 4) * r * lens * .14f
             val wave = if (active) .78f + .38f * sin(t * 6.283f + i * 1.4f) else .91f + pulse * .15f
             val half = h * wave * r * lens * .77f
-            drawLine(if (active) Navy else Cyan, Offset(x, r - half), Offset(x, r + half), r * lens * .078f, StrokeCap.Round)
+            drawLine(if (active) Navy else Ice, Offset(x, r - half), Offset(x, r + half), r * lens * .078f, StrokeCap.Round)
         }
     }
 }

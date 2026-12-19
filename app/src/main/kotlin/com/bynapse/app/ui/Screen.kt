@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,13 +47,13 @@ data class ScreenActions(
     val closeCamera: () -> Unit, val read: () -> Unit,
 )
 
-internal val Navy = Color(0xFF0B1324)
-internal val Ice = Color(0xFFBCE5F5)
-internal val Steel = Color(0xFF81B5D1)
-internal val Cyan = Color(0xFF39D8FF)
-internal val Muted = Color(0xFFA8BDCF)
-internal val Rule = Color(0xFF26374D)
-internal val Panel = Color(0xFF16263D)
+internal val Navy = Color(0xFF0D0D11)
+internal val Ice = Color(0xFFF5F5FA)
+internal val Steel = Color(0xFFC6CBFA)
+internal val Cyan = Color(0xFFAAB9FF)
+internal val Muted = Color(0xFFB9B9C6)
+internal val Rule = Color(0xFF404049)
+internal val Panel = Color(0xFF24242C)
 private val Colors = darkColorScheme(
     background = Navy, surface = Navy, surfaceContainerHigh = Panel,
     primary = Cyan, onPrimary = Navy, onSurface = Color(0xFFF1F8FF),
@@ -61,6 +61,8 @@ private val Colors = darkColorScheme(
 )
 
 internal enum class Mark(val path: String) {
+    Home("M3 10L12 3L21 10V21H15V14H9V21H3Z"),
+    Chat("M3 5Q3 3 5 3H19Q21 3 21 5V15Q21 17 19 17H10L4 21V17H3ZM8 9H16M8 13H13"),
     Talk("M3 10v4M7.5 6v12M12 2v20M16.5 8v8M21 10v4"),
     Cloud("M7 19h11a4.5 4.5 0 0 0 0-9A7 7 0 0 0 4.5 9.5A5 5 0 0 0 7 19Z"),
     History("M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l3 2"),
@@ -92,90 +94,117 @@ internal fun Tool(mark: Mark, label: String, enabled: Boolean = true, click: () 
     }
 }
 
+
+internal val Mint = Color(0xFF92E7CD)
+
+internal fun Modifier.tile(radius: Dp = 20.dp): Modifier {
+    val shape = RoundedCornerShape(radius)
+    return clip(shape).background(Brush.linearGradient(listOf(Panel, Color(0xFF19191F))))
+        .border(1.dp, Color.White.copy(.095f), shape)
+}
+
 private enum class Page(val title: String, val mark: Mark) {
-    Talk("Talk", Mark.Talk), Log("Cloud log", Mark.Cloud), History("History", Mark.History)
+    Home("Home", Mark.Home), Chat("Chat", Mark.Chat), Log("Cloud log", Mark.Cloud), History("History", Mark.History)
 }
 
 @Composable
 fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
     MaterialTheme(colorScheme = Colors) {
         Surface(Modifier.fillMaxSize(), color = Navy) {
-            var page by rememberSaveable { mutableStateOf(Page.Talk) }
+            var page by rememberSaveable { mutableStateOf(if (state.lines.isEmpty()) Page.Home else Page.Chat) }
             var typing by rememberSaveable { mutableStateOf(false) }
-            BackHandler(page != Page.Talk || typing || state.looking) {
+            var turns by rememberSaveable { mutableIntStateOf(state.lines.size) }
+            LaunchedEffect(state.lines.size) {
+                if (state.lines.size > turns && page == Page.Home) page = Page.Chat
+                turns = state.lines.size
+            }
+            BackHandler(page != Page.Home || typing || state.looking) {
                 when {
                     state.looking -> actions.closeCamera()
                     typing -> typing = false
-                    else -> page = Page.Talk
+                    else -> page = Page.Home
                 }
             }
-            Column(Modifier.safeDrawingPadding().imePadding()) {
+            Column(Modifier.background(Brush.verticalGradient(
+                0f to Color(0xFF302B50), .27f to Navy
+            )).safeDrawingPadding().imePadding()) {
                 if (state.looking) {
                     Camera(state, actions)
                     return@Column
                 }
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val short = maxHeight < 480.dp
-                    Column(Modifier.fillMaxSize()) {
-                        if (!typing && (!short || this@BoxWithConstraints.maxHeight >= 320.dp)) {
-                            Header(state) { actions.newChat(); page = Page.Talk }
-                        }
-                        if (!typing && !short && page != Page.History) Meter(state)
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            when (page) {
-                                Page.Talk -> Talk(state, actions, typing, { typing = it })
-                                Page.Log -> CloudLog(state)
-                                Page.History -> History(state.facts, actions.forget)
-                            }
-                        }
-                        if (!typing) {
-                            HorizontalDivider()
-                            Row(Modifier.fillMaxWidth()) {
-                                for (item in Page.entries) {
-                                    val tint = if (item == page) Cyan else Muted
-                                    Column(
-                                        Modifier.weight(1f).clickable(role = Role.Tab) { page = item }
-                                            .semantics { selected = item == page }
-                                            .heightIn(min = 48.dp).padding(vertical = 8.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                    ) {
-                                        if (!short) Glyph(item.mark, tint, 22.dp)
-                                        Text(item.title, color = tint, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
-                        }
+                if (!typing) Header(state) { actions.newChat(); page = Page.Home }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (page) {
+                        Page.Home -> Home(state, actions) { page = Page.Chat; typing = true }
+                        Page.Chat -> Chat(state, actions, typing) { typing = it }
+                        Page.Log -> CloudLog(state)
+                        Page.History -> History(state.facts, actions.forget)
                     }
+                }
+                if (!typing) Navigation(page, { page = it }, state.ready, {
+                    if (page != Page.Chat) page = Page.Home
+                    actions.talk()
+                }, phase(state).let { it.title + ". " + it.hint })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Navigation(page: Page, select: (Page) -> Unit, ready: Boolean, talk: () -> Unit, label: String) {
+    Box(Modifier.padding(horizontal = 12.dp).padding(top = 6.dp, bottom = 10.dp),
+        contentAlignment = Alignment.TopCenter) {
+        Row(Modifier.padding(top = 12.dp).fillMaxWidth().tile(36.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            for (item in Page.entries) {
+                if (item == Page.Log) Spacer(Modifier.width(60.dp))
+                val tint = if (item == page) Cyan else Muted
+                Column(Modifier.weight(1f).clickable(role = Role.Tab) { select(item) }
+                    .semantics { selected = item == page }.padding(vertical = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Glyph(item.mark, tint, 22.dp)
+                    Text(item.title, color = tint, fontSize = 11.sp, lineHeight = 15.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Medium)
                 }
             }
         }
+        Image(painterResource(R.drawable.ic_bynapse), label, Modifier.size(62.dp)
+            .border(4.dp, Navy, CircleShape).padding(4.dp).clip(CircleShape)
+            .border(1.dp, Cyan, CircleShape).clickable(enabled = ready, role = Role.Button, onClick = talk))
     }
 }
 
 @Composable
 private fun Header(state: ScreenState, newChat: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.ic_bynapse), null, Modifier.size(56.dp))
-        Text("Bynapse", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp)
-        Box(Modifier.size(9.dp).background(if (state.online) Cyan else Color(0xFFFFC888), CircleShape))
-        Text(if (state.online) "Online" else "Offline", Modifier.padding(horizontal = 8.dp), color = Ice, fontSize = 15.sp)
-        Tool(Mark.Plus, "New chat", state.canAsk, newChat)
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).wrapContentWidth(Alignment.Start).tile(28.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).background(if (state.online) Mint else Color(0xFFFFC888), CircleShape))
+            val connection = if (state.online) "Online" else "Offline"
+            Text("$connection  ·  " + if (state.ready) "Model ready" else "Model unavailable",
+                Modifier.padding(start = 7.dp), color = Ice, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+
+        Tool(Mark.Plus, "New chat", state.canAsk && (state.lines.isNotEmpty() || state.cloudLog.isNotEmpty()), newChat)
     }
 }
 
 @Composable
-private fun Meter(state: ScreenState) {
+internal fun Meter(state: ScreenState) {
     val done = state.lines.count { it.reply != null }
     val local = state.lines.count { it.reply?.usedCloud == false }
-    Column(Modifier.padding(horizontal = 22.dp, vertical = 12.dp)) {
+    Column(Modifier.fillMaxWidth().tile().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("₹%.2f".format(Locale.US, state.spentInr), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            Text(" / ₹1.00", color = Muted, fontSize = 15.sp)
-            Spacer(Modifier.weight(1f))
-            Text(if (done == 0) "0 turns on phone" else "$local of $done on phone", color = Ice, fontSize = 15.sp)
+            Text("This chat", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            Text("$local of $done on phone", Modifier.weight(1.4f), color = Mint, fontSize = 14.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
-        Box(Modifier.padding(top = 9.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Rule)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("₹%.2f".format(Locale.US, state.spentInr), fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+            Text(" / ₹1.00", color = Muted, fontSize = 15.sp)
+        }
+        Box(Modifier.padding(top = 9.dp).fillMaxWidth().height(5.dp).clip(CircleShape).background(Rule)) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(state.spentInr.toFloat().coerceIn(0f, 1f)).background(Cyan))
         }
     }
