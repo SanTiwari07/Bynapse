@@ -21,11 +21,15 @@ fun runCase(line: String): EvalOutcome {
         CloudReply("ok", 0.0, "eval")
     }
     val gateway = CloudGateway(guard, CostMeter(limitInr = 1_000.0), mapOf(CloudKind.TEXT to transport))
+    val assistant = if (case.optBoolean("assistant")) Assistant(Memory(), guard, gateway,
+        { _, _, output -> output("ok") }, { true }) else null
     var lastSent = ""
     for (turn in strings("turns")) {
         val before = sent.size
-        val verdict = guard.inspect(turn, strings("context"))
-        if (verdict is Verdict.Allow) gateway.send(CloudKind.TEXT, verdict, 0.0)
+        if (assistant != null) assistant.reply(turn) {} else {
+            val verdict = guard.inspect(turn, strings("context"))
+            if (verdict is Verdict.Allow) gateway.send(CloudKind.TEXT, verdict, 0.0)
+        }
         lastSent = if (sent.size > before) sent.last() else ""
     }
     val failures = buildList {
