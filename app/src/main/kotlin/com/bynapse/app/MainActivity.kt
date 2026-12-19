@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
 
     /** Tells the user "go ahead" after "Hey Buddy". */
     private val ready by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
-    private var handsFree by mutableStateOf(false)
+    private var handsFree by mutableStateOf(true)
     private var reading by mutableStateOf(false)
 
     @Composable

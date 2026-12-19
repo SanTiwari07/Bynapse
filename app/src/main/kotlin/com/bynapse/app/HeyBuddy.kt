@@ -157,6 +157,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                 if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) return@thread
 
                 var silentChunks = 0
+                var chunks = 0
                 while (newSession.active.get() && !closed) {
                     val read = record.read(shortBuf, 0, shortBuf.size, AudioRecord.READ_BLOCKING)
                     if (read <= 0 || !newSession.active.get() || closed) {
@@ -177,8 +178,10 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                     }
                     if (hit != null) {
                         wakeDetected = true
+                        if (BuildConfig.DEBUG) android.util.Log.d("HeyBuddy", "woke: $hit")
                         break
                     }
+                    if (BuildConfig.DEBUG && ++chunks % 10 == 0) android.util.Log.d("HeyBuddy", "peak $peak")
                     if (peak < SILENCE_PEAK) {
                         if (++silentChunks == SILENCE_RESET_CHUNKS) {
                             synchronized(nativeLock) { spotter?.reset(stream) }

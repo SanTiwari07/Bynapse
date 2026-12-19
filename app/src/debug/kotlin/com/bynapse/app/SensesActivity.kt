@@ -52,7 +52,7 @@ class SensesActivity : ComponentActivity() {
                     }
                 }
             }
-            ears.listen(file.name.substringBefore('_'), listOf("Priya", "Indiranagar", "PIN"), recording, object : Ears.Listener {
+            ears.listen(file.name.substringBefore('_'), listOf("Hey Buddy", "Priya", "Indiranagar", "PIN"), recording, object : Ears.Listener {
                 override fun onPartial(text: String) { if (first == 0L) first = SystemClock.elapsedRealtime() - start }
                 override fun onEndOfSpeech() { ended = SystemClock.elapsedRealtime() }
                 override fun onText(text: String) = done("$text (first partial ${first}ms, final ${SystemClock.elapsedRealtime() - ended}ms after end of speech)")
