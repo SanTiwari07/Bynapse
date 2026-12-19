@@ -1,0 +1,95 @@
+package com.bynapse.core
+
+enum class Language(val instruction: String) {
+    ENGLISH("Reply in English."),
+    HINDI("जवाब सिर्फ़ हिंदी में दें, देवनागरी लिपि में।"),
+    HINGLISH("Jawab Hinglish mein do, Roman letters mein, English mein nahi. Jaise: Haan, aapka kaam ho gaya hai."),
+    ;
+
+    companion object {
+        private val HINGLISH_WORDS = setOf(
+            "hai", "hain", "kya", "kab", "kahan", "kaise", "kitna", "kitne", "kitni", "kaun", "mera", "meri", "mere", "mujhe", "maine",
+            "main", "mein", "nahi", "nahin", "aur", "ka", "ki", "ke", "ko", "se", "batao", "bata", "karo", "kar", "kal", "aaj", "parso",
+            "yaar", "bahut", "achha", "theek", "tha", "thi", "wala", "wali", "baje", "raha", "rahi", "hoon", "hun", "yaad", "chahiye", "kuch",
+        )
+
+        fun of(text: String): Language {
+            val words = SpokenDigits.tokens(text)
+            return when {
+                words.any { word -> word.any { it in 'ऀ'..'ॿ' } } -> HINDI
+                words.count { it in HINGLISH_WORDS } >= 2 || (words.size <= 3 && words.any { it in HINGLISH_WORDS }) -> HINGLISH
+                else -> ENGLISH
+            }
+        }
+    }
+}
+
+enum class Route {
+    /** The user is telling us something private. Saved, never shown to a model. */
+    SAVE_PRIVATE,
+    /** The user wants a private fact back. Shown on the screen only. */
+    SHOW_PRIVATE,
+    /** "What did I save yesterday?" Answered from the dated record, with no model. */
+    HISTORY,
+    /** The user is telling us something worth keeping. */
+    REMEMBER,
+    /** A question about the user's own life. Answered from memory or "I don't know". */
+    RECALL,
+    /** Needs the internet. */
+    LIVE_INFO,
+    /** Hard enough to be worth a cloud call when there is a network. */
+    COMPLEX,
+    /** Everything else: the on-phone model. */
+    CHAT,
+}
+
+/** Picks a route with plain rules, so the choice is instant, free and the same every time. */
+object Router {
+    private fun words(vararg lists: String) = lists.flatMap { it.split(' ') }.toSet()
+
+    private val QUESTION = words(
+        "what whats when where who which why how kya kab kahan kaun kaunsa kyun kaise kitna kitne kitni batao bata",
+        "क्या कब कहां कहाँ कौन कौनसा क्यों कैसे कितना कितने कितनी बताओ बता",
+    )
+    /** These only make a question when they come first: "Is it..." against "My meeting is...". */
+    private val QUESTION_OPENERS = words("is are am was were do does did can could will would should")
+    private val MINE = words("my mine i im me mera meri mere mujhe maine main mujhko मेरा मेरी मेरे मुझे मैंने मैं")
+    private val POSSESSIVE = words("my mera meri mere मेरा मेरी मेरे")
+    private val TOLD = words("told said saved stored store save mentioned remember bataya bola kaha yaad बताया बोला कहा याद सेव स्टोर")
+    private val SAVED = words("saved stored store save सेव स्टोर")
+    private val KEEP = words("remember note yaad याद")
+    private val CORRECTION = words("actually instead badal change changed बदल असल")
+    private val ABOUT_ME = words("allergic allergy live work like love hate prefer name birthday meeting appointment flight parked rehta rehti pasand एलर्जी रहता रहती पसंद नाम मीटिंग")
+    private val MOOD = words("mood sad tired bored happy angry thak udaas bore मूड उदास थक बोर")
+    private val LIVE = words(
+        "weather mausam temperature rain baarish forecast news khabar headlines score match price prices rate petrol gold stock share traffic aqi",
+        "nearby restaurant restaurants cafe cafes search google latest live status khojo dhundo dhoondo",
+        "मौसम तापमान बारिश खबर खबरें समाचार स्कोर मैच दाम भाव कीमत ट्रैफिक रेस्टोरेंट कैफे खोजो ढूंढो ढूँढो सर्च",
+    )
+    private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "आस पास", "के पास", "के पास")
+    private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
+    private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
+
+    fun route(text: String): Route {
+        val said = SpokenDigits.tokens(text)
+        val padded = said.joinToString(" ", " ", " ")
+        fun any(set: Set<String>) = said.any { it in set }
+        val asks = text.trim().endsWith("?") || any(QUESTION) || said.firstOrNull() in QUESTION_OPENERS
+
+        if (EgressGuard.mentionsSecret(text)) {
+            val givesValue = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
+            return if (asks && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
+        }
+        return when {
+            asks && any(SAVED) && any(MINE) -> Route.HISTORY
+            asks && any(TOLD) && any(MINE) -> Route.RECALL
+            any(LIVE) || LIVE_PHRASES.any { it in padded } -> if (!asks && any(KEEP)) Route.REMEMBER else Route.LIVE_INFO
+            asks && any(POSSESSIVE) -> Route.RECALL
+            asks && any(MINE) && any(ABOUT_ME) -> Route.RECALL
+            !asks && (any(KEEP) || any(CORRECTION)) -> Route.REMEMBER
+            !asks && any(MINE) && !any(MOOD) && (any(POSSESSIVE) || any(ABOUT_ME)) -> Route.REMEMBER
+            any(COMPLEX_WORDS) || COMPLEX_PHRASES.any { it in padded } || said.size > 30 -> Route.COMPLEX
+            else -> Route.CHAT
+        }
+    }
+}

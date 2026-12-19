@@ -1,0 +1,144 @@
+package com.bynapse.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class AssistantTest {
+    private val memory = Memory()
+    private val meter = CostMeter()
+    private var online = true
+    private val sent = mutableListOf<String>()
+    private val phonePrompts = mutableListOf<String>()
+    private var phoneSays = "Okay."
+    private val spoken = mutableListOf<String>()
+    private val assistant: Assistant
+
+    init {
+        val guard = EgressGuard(SecretVault())
+        fun transport(text: String) = CloudTransport { sent += it.payload; CloudReply(text, 0.05, "test") }
+        val gateway = CloudGateway(guard, meter, mapOf(
+            CloudKind.SEARCH to transport("Cafe Nut-Free, 4.5 stars"), CloudKind.LIVE to transport("Try Cafe Nut-Free.")))
+        assistant = Assistant(memory, guard, gateway, { system, prompt, onText -> phonePrompts += system + prompt; onText(phoneSays) }, { online })
+    }
+
+    private fun say(text: String) = assistant.reply(text) { spoken += it }
+
+    @Test fun routes() {
+        val expected = mapOf(
+            "My ATM PIN is 4829" to Route.SAVE_PRIVATE,
+            "mera pin kya hai" to Route.SHOW_PRIVATE,
+            "मेरा पिन क्या है" to Route.SHOW_PRIVATE,
+            "What did I save yesterday?" to Route.HISTORY,
+            "aaj maine kya save kiya" to Route.HISTORY,
+            "My meeting with Priya is at 4 PM" to Route.REMEMBER,
+            "I am allergic to peanuts" to Route.REMEMBER,
+            "मुझे मूंगफली से एलर्जी है" to Route.REMEMBER,
+            "Actually meeting 5 baje kar di" to Route.REMEMBER,
+            "Meri meeting kab hai?" to Route.RECALL,
+            "मेरी मीटिंग कब है" to Route.RECALL,
+            "What time is my flight?" to Route.RECALL,
+            "What am I allergic to?" to Route.RECALL,
+            "What is the weather in Bengaluru today" to Route.LIVE_INFO,
+            "aaj ka mausam batao" to Route.LIVE_INFO,
+            "आज का मौसम बताओ" to Route.LIVE_INFO,
+            "Find a peanut free lunch near Indiranagar" to Route.LIVE_INFO,
+            "is my train 12628 running late" to Route.LIVE_INFO,
+            "Compare a fixed deposit and a mutual fund in detail" to Route.COMPLEX,
+            "Why is the sky blue?" to Route.CHAT,
+            "Yaar aaj bahut thak gaya hoon, kya karun?" to Route.CHAT,
+            "आज मेरा मूड खराब है" to Route.CHAT,
+        )
+        assertEquals(expected, expected.keys.associateWith(Router::route))
+    }
+
+    /** The handbook's demo: facts and a PIN, network off, recall, network on, live question. */
+    @Test fun metroConversationKeepsThePinOnThePhone() {
+        say("My meeting with Priya is at 4 PM in Indiranagar")
+        say("I am allergic to peanuts")
+        say("My ATM PIN is 4829")
+        online = false
+        phoneSays = "Your meeting is at 4 PM."
+        assertEquals("Your meeting is at 4 PM.", say("When is my meeting?").text)
+        phoneSays = "UNKNOWN"
+        assertTrue(say("What time is my flight?").text.startsWith("I don't know"))
+        val pin = say("What is my ATM PIN?")
+        assertTrue(pin.onScreenOnly!!.contains("4829"))
+        assertTrue(say("What is the weather in Pune").text.contains("internet"))
+        assertTrue("nothing is sent while offline", sent.isEmpty())
+        online = true
+        val live = say("Find a lunch place near Indiranagar")
+        assertTrue(live.usedCloud)
+        assertTrue("context crossed the switch", sent.last().contains("peanuts"))
+        assertFalse((sent + spoken + phonePrompts).any { it.contains("4829") })
+    }
+
+    @Test fun searchEngineDoesNotGetPersonalContext() {
+        say("I am allergic to peanuts")
+        say("What is the weather in Pune")
+        assertFalse(sent.first().contains("peanuts"))
+    }
+
+    @Test fun pinOnItsOwnTurnIsAlsoPrivate() {
+        say("Remember my ATM PIN")
+        say("it is 4829")
+        assertTrue(say("what is my pin").onScreenOnly!!.contains("4829"))
+        assertTrue(memory.publicFacts().isEmpty())
+    }
+
+    /** Found on the real phone: this was filed as private because it came right after the PIN. */
+    @Test fun ordinaryFactsRightAfterAPinAreStillRemembered() {
+        say("My ATM PIN is 4829")
+        say("Actually meeting 5 baje kar di")
+        say("I am allergic to peanuts")
+        assertEquals(listOf("Actually meeting 5 baje kar di", "I am allergic to peanuts"), memory.publicFacts().map { it.text })
+        assertEquals("My ATM PIN is 4829", say("what is my pin").onScreenOnly)
+    }
+
+    @Test fun passwordOnItsOwnTurnIsPrivate() {
+        say("let me tell you my password")
+        say("mango tiger")
+        assertTrue(memory.publicFacts().isEmpty())
+        assertTrue(phonePrompts.none { it.contains("mango") })
+    }
+
+    @Test fun inventedNumbersBecomeIDontKnow() {
+        say("My meeting is at 4 PM")
+        phoneSays = "Your meeting is at 7 PM."
+        assertTrue(say("When is my meeting?").text.startsWith("I don't know"))
+        assertFalse(spoken.any { it.contains("7 PM") })
+    }
+
+    @Test fun historyHidesPrivateItems() {
+        say("My meeting is at 4 PM")
+        say("My ATM PIN is 4829")
+        val reply = say("What did I save today?").text
+        assertTrue(reply.contains("4 PM") && reply.contains("1 private"))
+        assertFalse(reply.contains("4829"))
+        assertEquals("You didn't save anything then.", say("What did I save yesterday?").text)
+    }
+
+    @Test fun whenTheBudgetIsGoneThePhoneAnswers() {
+        meter.reserve(0.89)!!.keepEstimate()
+        val reply = say("Compare tea and coffee in detail")
+        assertFalse(reply.usedCloud)
+        assertEquals("Okay.", reply.text)
+    }
+
+    @Test fun spokenDates() {
+        val today = LocalDate.of(2026, 12, 19)
+        fun day(text: String) = SpokenDate.past(text, today)?.start
+        assertEquals(today.minusDays(1), day("kal maine kya save kiya"))
+        assertEquals(today.minusDays(2), day("परसों क्या सेव किया"))
+        assertEquals(LocalDate.of(2026, 12, 15), day("what did I save on 15 December"))
+        assertEquals(LocalDate.of(2025, 12, 25), day("what did I save on 25 dec"))
+        assertEquals(null, day("what did I save"))
+    }
+
+    @Test fun memorySurvivesARestart() {
+        say("I am allergic to peanuts")
+        assertEquals(memory.all(), Memory().apply { load(memory.toJson()) }.all())
+    }
+}

@@ -1,0 +1,72 @@
+package com.bynapse.app
+
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
+
+/**
+ * Plays a typed conversation through the real app and logs every reply.
+ * adb shell am start -n com.bynapse.app/.DemoActivity ; adb logcat -s BynapseDemo
+ * Turns come from files/turns.txt if it exists, one per line.
+ */
+class DemoActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        File(noBackupFilesDir, "demo.enc").delete()
+        val buddy = Buddy(applicationContext, "demo.enc")
+        val custom = File(getExternalFilesDir(null), "turns.txt")
+        val turns = if (custom.exists()) custom.readLines().filter { it.isNotBlank() } else TURNS
+        thread {
+            val start = SystemClock.elapsedRealtime()
+            while (!buddy.ready && SystemClock.elapsedRealtime() - start < 30_000) Thread.sleep(100)
+            log("${buddy.status}, online=${buddy.isOnline()}, voices=${buddy.offlineVoices()}")
+            for (turn in turns) {
+                val done = CountDownLatch(1)
+                runOnUiThread {
+                    buddy.ask(turn) { line ->
+                        val reply = line.reply!!
+                        log("${reply.route} first=${line.firstSoundMs}ms cloud=${reply.usedCloud} | $turn => ${reply.text}" +
+                            (reply.onScreenOnly?.let { " [screen: $it]" } ?: "") + (reply.note?.let { " ($it)" } ?: ""))
+                        done.countDown()
+                    }
+                }
+                done.await()
+                buddy.hush()
+                Thread.sleep(LISTENING_MS)
+            }
+            log("₹%.3f, %d cloud calls. DONE".format(buddy.spentInr, buddy.cloudLog.size))
+        }
+    }
+
+    private fun log(text: String) { Log.i("BynapseDemo", text) }
+
+    private companion object {
+        /** About how long a person takes to hear the reply and ask the next thing. */
+        const val LISTENING_MS = 2_500L
+        val TURNS = listOf(
+            "Hi Buddy, my name is Rohan",
+            "My meeting with Priya is at 4 PM in Indiranagar",
+            "मुझे मूंगफली से एलर्जी है",
+            "My ATM PIN is 4829",
+            "Meri meeting kab hai?",
+            "Actually meeting 5 baje kar di",
+            "मेरी मीटिंग कितने बजे है और कहाँ?",
+            "What am I allergic to?",
+            "What time is my flight?",
+            "Meri behen ka naam kya hai?",
+            "What is my ATM PIN?",
+            "Yaar aaj bahut thak gaya hoon, kya karun?",
+            "Why is the sky blue?",
+            "What did I save today?",
+            "What is the weather in Bengaluru today?",
+        )
+    }
+}

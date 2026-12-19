@@ -49,10 +49,13 @@ class SecretVault {
 
 sealed interface Verdict {
     /** Safe to send. [dropped] is true when a private part was removed first. */
-    data class Allow(val text: RedactedText, val context: List<RedactedText>, val dropped: Boolean) : Verdict
+    data class Allow(val text: RedactedText, val context: List<RedactedText>, val dropped: Boolean, override val holdsSecret: Boolean = false) : Verdict
 
     /** Nothing may leave the phone for this turn. */
-    data class Block(val reason: String) : Verdict
+    data class Block(val reason: String, override val holdsSecret: Boolean = false) : Verdict
+
+    /** The turn itself contains a private value, so it must be stored as private too. */
+    val holdsSecret: Boolean
 }
 
 /**
@@ -79,32 +82,50 @@ class EgressGuard(private val vault: SecretVault) {
         // A password can be any words at all, so a turn that mentions one is never split.
         val password = PASSWORD.find(SpokenDigits.normalize(turn))
         val publicPart = if (guarded) publicRequests(turn) else turn.trim()
-        if (password != null) learnPassword(password.groupValues[1])
-        else if (awaitingPassword && publicPart.isEmpty()) learnPassword(turn)
+        val isPasswordItself = password == null && awaitingPassword && publicPart.isEmpty()
+        if (password != null) learnPassword(password.groupValues[1]) else if (isPasswordItself) learnPassword(turn)
         awaitingPassword = password != null
+        val holdsSecret = mentions || isPasswordItself || vault.foundIn(turn) || (guarded && hasUnexplainedNumber(turn))
 
         val outgoing = if (password != null) "" else publicPart
-        if (outgoing.isEmpty()) return Verdict.Block("private turn: no clearly public request to send")
-        if (vault.foundIn(outgoing)) return Verdict.Block("contains a stored private value")
-        unlabelledSecret(outgoing)?.let { return Verdict.Block(it) }
+        if (outgoing.isEmpty()) return Verdict.Block("private turn: no clearly public request to send", holdsSecret)
+        if (vault.foundIn(outgoing)) return Verdict.Block("contains a stored private value", holdsSecret = true)
+        unlabelledSecret(outgoing)?.let { return Verdict.Block(it, holdsSecret) }
 
         // A PIN given in pieces, one turn at a time.
         val digits = (recentDigits + SpokenDigits.literalDigits(outgoing)).takeLast(24)
-        if (vault.foundIn(digits)) return Verdict.Block("completes a stored private value")
+        if (vault.foundIn(digits)) return Verdict.Block("completes a stored private value", holdsSecret = true)
         recentDigits = digits
 
         return Verdict.Allow(
             RedactedText(outgoing),
             context.filter(::isSafeFact).map(::RedactedText),
             dropped = outgoing != turn.trim(),
+            holdsSecret = holdsSecret,
         )
     }
 
+    /** Relearns saved private facts after a restart. */
+    @Synchronized
+    fun restore(privateFacts: List<Fact>) {
+        privateFacts.forEach { inspect(it.text) }
+        privateTurnsLeft = 0
+        awaitingPassword = false
+    }
+
     /** Second, independent check made by the gateway immediately before sending. */
-    internal fun stillSafe(text: String): Boolean = !mentionsSecret(text) && !vault.foundIn(text)
+    internal fun stillSafe(request: CloudRequest): Boolean =
+        (request.context + request.text).none { mentionsSecret(it.value) } && !vault.foundIn(request.payload)
 
     private fun isSafeFact(fact: String) =
         !mentionsSecret(fact) && !vault.foundIn(fact) && unlabelledSecret(fact) == null
+
+    /** Right after a PIN is mentioned, any number may be part of it unless it is plainly a time. */
+    private fun hasUnexplainedNumber(turn: String): Boolean {
+        val numbers = SpokenDigits.runs(turn).filter { it.strong }
+        val isTime = SpokenDigits.tokens(turn).any { it in TIME_WORDS } && numbers.all { it.digits.length <= 3 }
+        return numbers.isNotEmpty() && !isTime
+    }
 
     private fun learnPassword(spoken: String) {
         val words = SpokenDigits.tokens(spoken).filterNot { it in FILLERS || it in POSSESSIVES }
@@ -156,6 +177,7 @@ class EgressGuard(private val vault: SecretVault) {
             "एटीएम", "बैंक", "यूपीआई", "खाता", "लॉकर", "कोड", "कार्ड",
         )
         private val POSSESSIVES = setOf("my", "mera", "meri", "mere", "our", "hamara", "मेरा", "मेरी", "मेरे", "हमारा")
+        private val TIME_WORDS = setOf("baje", "am", "pm", "oclock", "clock", "बजे")
         private val TRAVEL_WORDS = setOf("train", "flight", "bus", "metro", "ट्रेन", "फ्लाइट", "बस")
 
         private val PASSWORD = Regex("""(?:pass\s?words?|pass\s?code|passphrase|passkey|secret|पासवर्ड|पास वर्ड|पासकोड)(?:\s*(?:is|hai|है|was|=|:))?(.*)""", RegexOption.DOT_MATCHES_ALL)

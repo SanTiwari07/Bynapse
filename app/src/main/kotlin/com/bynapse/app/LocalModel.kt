@@ -12,13 +12,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.io.File
 
-/** Gemma 3 1B running fully on the phone. Copy the model over with scripts/install-model.sh. */
-class LocalModel(context: Context, gpu: Boolean) : AutoCloseable {
+/** Gemma running fully on the phone. Copy the model over with scripts/install-model.sh. */
+class LocalModel(context: Context, model: File = modelFile(context), gpu: Boolean = false) : AutoCloseable {
     private val engine = Engine(
         EngineConfig(
-            modelPath = modelFile(context).path,
+            modelPath = model.path,
             backend = if (gpu) Backend.GPU() else Backend.CPU(),
-            maxNumTokens = 1024,
+            maxNumTokens = 2048,
             cacheDir = context.cacheDir.path,
         ),
     )
@@ -29,6 +29,7 @@ class LocalModel(context: Context, gpu: Boolean) : AutoCloseable {
     fun conversation(system: String): Conversation = engine.createConversation(
         ConversationConfig(
             systemInstruction = Contents.of(system),
+            prefillPrefaceOnInit = true,
             samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.3),
         ),
     )
@@ -36,7 +37,7 @@ class LocalModel(context: Context, gpu: Boolean) : AutoCloseable {
     override fun close() = engine.close()
 
     companion object {
-        fun modelFile(context: Context) = File(context.getExternalFilesDir(null), "gemma3-1b-it-int4.litertlm")
+        fun modelFile(context: Context) = File(context.getExternalFilesDir(null), "model.litertlm")
         fun Conversation.stream(text: String): Flow<String> = sendMessageStream(text).map { it.toString() }
     }
 }
