@@ -32,6 +32,7 @@ odin_*
 *.gguf
 *.ggml
 *.onnx
+!/app/src/main/assets/kws/**
 *.safetensors
 *.tflite
 *.task

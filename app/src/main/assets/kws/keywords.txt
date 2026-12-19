@@ -1,0 +1,5 @@
+▁HE Y ▁BU D D Y :2.0 #0.22 @hey_buddy
+▁HE Y ▁BO D Y :1.4 #0.30 @hey_body
+▁HI ▁BU D D Y :1.6 #0.28 @hi_buddy
+▁HE Y ▁BA DI :1.4 #0.30 @hey_badi
+▁HE Y ▁BU DI :1.5 #0.28 @hey_budi
