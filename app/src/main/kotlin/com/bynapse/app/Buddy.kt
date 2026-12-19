@@ -54,9 +54,10 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         private set
     private var canWrite = true
     private val worker = Executors.newSingleThreadExecutor()
-    private val file = MemoryFile(context, memoryName)
-    private val memory = Memory()
-    private val guard = EgressGuard(SecretVault())
+    private var file = MemoryFile(context, memoryName)
+    private var memory = Memory()
+    private var guard = EgressGuard(SecretVault())
+    private var offline = false
     private var phoneSpeaking by mutableStateOf(false)
     private var cloudSpeaking by mutableStateOf(false)
     val speaking: Boolean get() = phoneSpeaking || cloudSpeaking
@@ -104,6 +105,21 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
                 model.conversation(Assistant.PERSONA).use { runBlocking { it.stream("Hi").collect { } } } // warm up
                 assistant.prepareForNextTurn()
             }.onSuccess { ready = true; if (canWrite) status = "Ready" }.onFailure { status = it.message ?: "The on-phone model did not load" }
+        }
+    }
+
+    /** Run between conversations on the worker so the last prefill has finished. */
+    internal fun resetForEval(index: Int, forceOffline: Boolean, done: () -> Unit) {
+        check(BuildConfig.DEBUG)
+        worker.execute {
+            file = MemoryFile(context, "eval-$index.enc")
+            memory = Memory()
+            guard = EgressGuard(SecretVault())
+            facts = emptyList()
+            offline = forceOffline
+            startChat()
+            assistant.prepareForNextTurn()
+            done()
         }
     }
 
@@ -276,6 +292,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     fun offlineVoices() = mouth.offlineVoices()
 
     fun isOnline(): Boolean {
+        if (offline) return false
         val manager = context.getSystemService(ConnectivityManager::class.java)
         return manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
     }
