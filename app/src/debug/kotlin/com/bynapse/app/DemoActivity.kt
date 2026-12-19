@@ -12,7 +12,7 @@ import kotlin.concurrent.thread
 /**
  * Plays a typed conversation through the real app and logs every reply.
  * adb shell am start -n com.bynapse.app/.DemoActivity ; adb logcat -s BynapseDemo
- * Turns come from files/turns.txt if it exists, one per line.
+ * Turns come from files/turns.txt if it exists, one per line. "!offline" and "!online" wait for the network to change.
  */
 class DemoActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,6 +29,18 @@ class DemoActivity : ComponentActivity() {
             while (!buddy.ready && SystemClock.elapsedRealtime() - start < 30_000) Thread.sleep(100)
             log("${buddy.status}, online=${buddy.isOnline()}, voices=${buddy.offlineVoices()}")
             for (turn in turns) {
+                if (turn == "!offline" || turn == "!online") {
+                    log("WAITING $turn")
+                    while (buddy.isOnline() != (turn == "!online")) Thread.sleep(50)
+                    if (buddy.waitingQuestion != null && buddy.isOnline()) {
+                        Thread.sleep(700)
+                        val answered = CountDownLatch(1)
+                        runOnUiThread { buddy.answerWaiting { log("BACK ONLINE first=${it.firstSoundMs}ms | ${it.user} => ${it.reply?.text} (${it.reply?.note})"); answered.countDown() } }
+                        answered.await()
+                    }
+                    continue
+                }
+                log("ASK $turn")
                 val done = CountDownLatch(1)
                 runOnUiThread {
                     buddy.ask(turn) { line ->
@@ -39,6 +51,7 @@ class DemoActivity : ComponentActivity() {
                     }
                 }
                 done.await()
+                if (turn == turns.last()) while (buddy.speaking) Thread.sleep(50)
                 buddy.hush()
                 Thread.sleep(LISTENING_MS)
             }

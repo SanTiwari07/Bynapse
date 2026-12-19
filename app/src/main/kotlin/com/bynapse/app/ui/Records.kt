@@ -113,6 +113,12 @@ internal fun CloudLog(s: ScreenState) {
             }, Modifier.padding(top = 4.dp), color = Muted)
             Text("₹%.3f / ₹1.00".format(Locale.US, s.spentInr), Modifier.padding(top = 6.dp),
                 fontSize = 25.sp, lineHeight = 32.sp, color = Cyan, fontWeight = FontWeight.Medium)
+            val kept = privacy(s).dropLast(1).count { it }
+            if (kept > 0) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Mark.Lock, Mint, 20.dp)
+                Text(if (kept == 1) "1 private turn stayed on this phone" else "$kept private turns stayed on this phone",
+                    Modifier.padding(start = 8.dp), color = Mint, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+            }
         }
         items(s.cloudLog.asReversed()) { call ->
             Column(Modifier.fillMaxWidth().tile().padding(16.dp)) {
@@ -124,8 +130,16 @@ internal fun CloudLog(s: ScreenState) {
                 Text(call.modelVersion, color = Muted)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("Sent", color = Muted, fontSize = 14.sp)
-                Text(call.payloadSent, Modifier.padding(top = 3.dp, bottom = 14.dp), fontSize = 21.sp, lineHeight = 30.sp)
-                Text("${call.outcome}  ·  ${call.latencyMs} ms", color = if (call.outcome == "OK") Mint else Ice,
+                Text(call.payloadSent.substringAfterLast('\n'), Modifier.padding(top = 3.dp, bottom = 10.dp), fontSize = 21.sp, lineHeight = 30.sp)
+                if ('\n' in call.payloadSent) {
+                    Text("Sent as context", color = Muted, fontSize = 14.sp)
+                    Text(call.payloadSent.substringBeforeLast('\n'), Modifier.padding(top = 3.dp, bottom = 10.dp), color = Muted, fontSize = 15.sp, lineHeight = 22.sp)
+                }
+                if (call.privateRemoved) Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(Mark.Lock, Mint, 18.dp)
+                    Text("Private words removed before sending", Modifier.padding(start = 8.dp), color = Mint, fontSize = 16.sp)
+                }
+                Text("${call.outcome}  ·  ${call.latencyMs} ms", color = if (call.outcome.equals("ok", true)) Mint else Ice,
                     fontSize = 17.sp, fontWeight = FontWeight.Medium)
             }
         }

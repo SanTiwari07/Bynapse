@@ -229,8 +229,9 @@ class PcmPlayer(private val onFirstSound: () -> Unit, private val onSpeaking: (B
     fun finish() {
         queue.execute {
             if (!stopped) {
-                track.stop()
-                Thread.sleep(600) // stop() still has to play up to half a second of buffered speech.
+                val unplayed = bytes / 2 - track.playbackHeadPosition
+                track.stop() // The rest of the buffer still plays.
+                Thread.sleep((unplayed * 1000 / RATE).coerceIn(0, 1_000))
             }
             track.release()
             onSpeaking(false)

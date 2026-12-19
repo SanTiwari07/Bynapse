@@ -144,6 +144,8 @@ class EgressGuard(private val vault: SecretVault) {
             val words = SpokenDigits.tokens(clause)
             words.size >= 3 && !mentionsSecret(clause) &&
                 (words.take(2) + words.takeLast(2)).any { it in REQUEST_WORDS } &&
+                // "It is my birth year" is a hint about the secret, not a request.
+                (words.first() !in POINTERS && words.first() !in POSSESSIVES || words.any { it in REQUEST_WORDS && it !in LINKING_WORDS }) &&
                 SpokenDigits.runs(clause).none { it.strong || it.digits.length >= 3 }
         }.joinToString(". ")
 

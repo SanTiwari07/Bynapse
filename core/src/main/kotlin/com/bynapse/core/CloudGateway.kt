@@ -25,6 +25,9 @@ class CloudReply(val text: String, val costInr: Double?, val modelVersion: Strin
 /** Thrown by a transport only when it is certain that no bytes left the phone. */
 class NotSentException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** The network went away while the cloud voice was talking. [heard] is what the user has heard of the answer. */
+class CutOffException(val heard: String) : Exception("cut off")
+
 /** HTTP, search and WebSocket frames all go through an implementation of this. */
 fun interface CloudTransport { fun send(request: CloudRequest): CloudReply }
 
@@ -36,10 +39,15 @@ data class CloudLogEntry(
     val modelVersion: String,
     val latencyMs: Long,
     val outcome: String,
+    /** Something private was in the question and was taken out before sending. */
+    val privateRemoved: Boolean = false,
 )
 
 sealed interface CloudResult {
     class Answer internal constructor(val text: String, val alreadySpoken: Boolean) : CloudResult
+
+    /** The phone has to finish the sentence. */
+    class CutOff internal constructor(val heard: String) : CloudResult
 
     /** Answer on the phone instead. */
     data class StayLocal(val reason: String) : CloudResult
@@ -65,7 +73,7 @@ class CloudGateway(
 
         val start = clockMs()
         fun record(cost: Double, version: String, outcome: String) = synchronized(entries) {
-            entries += CloudLogEntry(kind, request.payload, cost, version, clockMs() - start, outcome)
+            entries += CloudLogEntry(kind, request.payload, cost, version, clockMs() - start, outcome, allowed.dropped)
         }
         return try {
             val reply = transport.send(request)
@@ -75,6 +83,10 @@ class CloudGateway(
         } catch (e: NotSentException) {
             hold.release()
             CloudResult.StayLocal("offline")
+        } catch (e: CutOffException) {
+            hold.keepEstimate()
+            record(worstCaseInr, Rates.LIVE_MODEL, "network lost, phone finished it")
+            CloudResult.CutOff(e.heard)
         } catch (e: Exception) {
             hold.keepEstimate() // It may have been billed.
             record(worstCaseInr, "unknown", "failed: ${e.javaClass.simpleName}")

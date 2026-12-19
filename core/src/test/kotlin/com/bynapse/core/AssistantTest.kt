@@ -26,6 +26,24 @@ class AssistantTest {
 
     private fun say(text: String) = assistant.reply(text) { spoken += it }
 
+    @Test fun answersAWaitingQuestionWhenTheNetworkReturns() {
+        online = false
+        assertTrue("as soon as" in say("What is the weather in Bengaluru today").text)
+        assertTrue(sent.isEmpty())
+        online = true
+        assertEquals("Try Cafe Nut-Free.", assistant.answerWaiting { }!!.text)
+        assertEquals(null, assistant.answerWaiting { })
+    }
+
+    @Test fun phoneFinishesAnAnswerCutOffByATunnel() {
+        val guard = EgressGuard(SecretVault())
+        val gateway = CloudGateway(guard, CostMeter(), mapOf(CloudKind.LIVE to CloudTransport { throw CutOffException("Trains charge by") }))
+        val reply = Assistant(Memory(), guard, gateway, { _, _, onText -> onText("braking.") }, { true }).reply("Compare a metro and a bike") { spoken += it }
+        assertEquals("Trains charge by braking.", reply.text)
+        assertEquals(listOf("braking."), spoken)
+        assertTrue(gateway.log.single().costInr > 0)
+    }
+
     @Test fun routes() {
         val expected = mapOf(
             "My ATM PIN is 4829" to Route.SAVE_PRIVATE,

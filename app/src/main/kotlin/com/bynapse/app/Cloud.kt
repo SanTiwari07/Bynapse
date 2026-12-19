@@ -5,6 +5,7 @@ import com.bynapse.core.CloudKind
 import com.bynapse.core.CloudReply
 import com.bynapse.core.CloudRequest
 import com.bynapse.core.CloudTransport
+import com.bynapse.core.CutOffException
 import com.bynapse.core.GeminiLive
 import com.bynapse.core.GeminiText
 import com.bynapse.core.NotSentException
@@ -24,11 +25,15 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /** The real network calls. Only CloudGateway can reach these, because only it can build a CloudRequest. */
 class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boolean) -> Unit) {
     @Volatile private var player: PcmPlayer? = null
+    @Volatile private var stopped = false
     @Volatile private var answer: CompletableFuture<CloudReply>? = null
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
@@ -47,6 +52,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
     /** Stops the sound and the wait, so the next question is not held up. */
     fun hush() {
         player?.hush()
+        stopped = true
         answer?.completeExceptionally(IOException("stopped by the user"))
     }
 
@@ -79,12 +85,14 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     /** Text in, speech out. The microphone is never streamed. */
     private fun live(request: CloudRequest): CloudReply {
+        stopped = false
         val done = CompletableFuture<CloudReply>().also { answer = it }
         val sound = PcmPlayer(onFirstSound, onSpeaking).also { player = it }
         val transcript = StringBuilder()
         var inputTokens: Int? = null
         var thinkingTokens: Int? = null
         var turnSent = false
+        val lastMessage = AtomicLong(System.currentTimeMillis())
         val socket = http.newWebSocket(
             Request.Builder().url(LIVE_URL).header("x-goog-api-key", BuildConfig.GEMINI_API_KEY).build(),
             object : WebSocketListener() {
@@ -95,6 +103,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
                 }
 
                 private fun handle(socket: WebSocket, message: JSONObject) {
+                    lastMessage.set(System.currentTimeMillis())
                     if (message.has("setupComplete")) { turnSent = true; socket.send(GeminiLive.turn(request)) }
                     message.optJSONObject("usageMetadata")?.let {
                         inputTokens = it.optInt("promptTokenCount").takeIf { count -> count > 0 } ?: inputTokens
@@ -122,8 +131,16 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
             },
         )
         try {
-            return done.get(15, TimeUnit.SECONDS)
-        } catch (e: java.util.concurrent.ExecutionException) {
+            while (true) try {
+                return done.get(200, TimeUnit.MILLISECONDS)
+            } catch (e: TimeoutException) {
+                // In a tunnel a socket often goes quiet instead of failing.
+                val limit = if (sound.seconds > 0) STALLED_MS else NO_ANSWER_MS
+                if (System.currentTimeMillis() - lastMessage.get() > limit) throw ExecutionException(IOException("no answer"))
+            }
+        } catch (e: ExecutionException) {
+            // Let the words that did arrive play out, then the phone says the rest.
+            if (!stopped && sound.seconds > 0 && transcript.isNotBlank()) throw CutOffException(transcript.toString().trim())
             sound.hush()
             throw e.cause ?: e
         } catch (e: Exception) {
@@ -149,6 +166,8 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     private companion object {
         const val LIVE_URL = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        const val STALLED_MS = 1_500L
+        const val NO_ANSWER_MS = 4_000L
         const val LIVE_VOICE = "Charon" // male, like the offline voice
     }
 }

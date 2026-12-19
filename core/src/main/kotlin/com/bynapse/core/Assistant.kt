@@ -32,6 +32,12 @@ class Assistant(
 ) {
     private val turns = ArrayDeque<Turn>()
 
+    private class Waiting(val user: String, val verdict: Verdict.Allow)
+
+    /** The last question that needed the internet while there was none. It was already checked by the guard. */
+    @Volatile private var waiting: Waiting? = null
+    val waitingQuestion: String? get() = waiting?.user
+
     /** [speak] receives each sentence as soon as it is ready. It is not called for audio the cloud voice already played. */
     @Synchronized
     fun reply(user: String, speak: (String) -> Unit): Reply {
@@ -137,6 +143,33 @@ class Assistant(
         return Reply(spoken.toString().trim(), route, usedCloud = web != null)
     }
 
+    /** Call when the network is back. Answers the question that had to wait. */
+    @Synchronized
+    fun answerWaiting(speak: (String) -> Unit): Reply? {
+        val asked = waiting ?: return null
+        waiting = null
+        val reply = cloud(asked.user, Language.of(asked.user), Route.LIVE_INFO, asked.verdict, speak)
+        turns += Turn(asked.user, reply.text)
+        return reply.copy(note = listOfNotNull("You asked this while offline", reply.note).joinToString(". "))
+    }
+
+    fun backOnline(question: String): String = say(Language.of(question), Line.BACK_ONLINE)
+
+    private fun waitForNetwork(user: String, language: Language, verdict: Verdict.Allow, speak: (String) -> Unit): Reply {
+        waiting = Waiting(user, verdict)
+        return Reply(say(language, Line.LATER), Route.LIVE_INFO, false, note = "Waiting for the network").also { speak(it.text) }
+    }
+
+    /** The tunnel moment: the cloud voice stopped in the middle, so the phone says the rest. */
+    private fun finishOnPhone(user: String, language: Language, route: Route, heard: String, speak: (String) -> Unit): Reply {
+        val rest = onPhone(
+            "The question was: $user\nYou already said this much out loud and were cut off: \"$heard\"\n" +
+                "Say only what comes next, in one short sentence. Do not repeat anything.",
+            language, Route.CHAT, speak,
+        )
+        return Reply("$heard ${rest.text}".trim(), route, usedCloud = true, note = "Network dropped. The phone finished the answer")
+    }
+
     private fun cloud(user: String, language: Language, route: Route, verdict: Verdict, speak: (String) -> Unit): Reply {
         val needsWeb = route == Route.LIVE_INFO
         fun onlyPhone(line: Line, note: String): Reply =
@@ -144,18 +177,23 @@ class Assistant(
             else onPhone(user, language, Route.CHAT, speak).copy(route = route, note = note)
 
         if (verdict !is Verdict.Allow) return onlyPhone(Line.PRIVATE_BLOCKED, "Kept on the phone: ${(verdict as Verdict.Block).reason}")
-        if (!isOnline()) return onlyPhone(Line.OFFLINE, "Offline")
+        if (!isOnline()) return if (needsWeb) waitForNetwork(user, language, verdict, speak) else onlyPhone(Line.OFFLINE, "Offline")
 
         var web: CloudResult.Answer? = null
         if (needsWeb) {
             // The search engine gets the question only, not what we know about the user.
             val found = gateway.send(CloudKind.SEARCH, verdict.copy(context = emptyList()), gateway.searchInr)
-            web = found as? CloudResult.Answer ?: return onlyPhone(Line.OFFLINE, (found as CloudResult.StayLocal).reason)
+            web = found as? CloudResult.Answer
+                ?: return if (!isOnline()) waitForNetwork(user, language, verdict, speak)
+                else onlyPhone(Line.OFFLINE, (found as? CloudResult.StayLocal)?.reason ?: "search failed")
         }
         for (kind in listOf(CloudKind.LIVE, CloudKind.TEXT)) {
             if (interrupted()) return Reply("…", route, usedCloud = true, note = "Stopped")
             val worst = if (kind == CloudKind.LIVE) GeminiLive.worstCaseInr(verdict, web) else GeminiText.worstCaseInr(verdict, web)
-            val answer = gateway.send(kind, verdict, worst, web) as? CloudResult.Answer ?: continue
+            val result = gateway.send(kind, verdict, worst, web)
+            if (interrupted()) return Reply("…", route, usedCloud = true, note = "Stopped")
+            if (result is CloudResult.CutOff) return finishOnPhone(user, language, route, result.heard, speak)
+            val answer = result as? CloudResult.Answer ?: continue
             if (!answer.alreadySpoken) speak(answer.text)
             return Reply(answer.text, route, usedCloud = true, note = if (verdict.dropped) "Private part removed before sending" else null)
         }
@@ -198,6 +236,8 @@ class Assistant(
         MORE("And %d more in your history", "और %d बातें आपकी हिस्ट्री में हैं", "Aur %d baatein aapki history mein hain"),
         HIDDEN("Plus %d private, which I won't read out", "और %d निजी, जो मैं ज़ोर से नहीं पढ़ूँगा", "Aur %d private, jo main zor se nahi padhunga"),
         OFFLINE("I need the internet for that, and I can't reach it right now.", "इसके लिए इंटरनेट चाहिए, जो अभी नहीं मिल रहा।", "Iske liye internet chahiye, jo abhi nahi mil raha."),
+        LATER("No internet right now. I'll tell you as soon as we're back.", "अभी इंटरनेट नहीं है। आते ही मैं बता दूँगा।", "Abhi internet nahi hai. Aate hi main bata dunga."),
+        BACK_ONLINE("We're back online. About your question.", "इंटरनेट आ गया। आपके सवाल का जवाब।", "Internet aa gaya. Aapke sawaal ka jawaab."),
         LOOKING("Let me look.", "देखता हूँ।", "Dekhta hoon."),
         IT_SAYS("It says:", "इसमें लिखा है:", "Isme likha hai:"),
         PRIVATE_SIGN("This has something private on it, so it's only on your screen.", "इसमें कुछ निजी लिखा है, इसलिए यह सिर्फ़ स्क्रीन पर है।", "Isme kuch private likha hai, isliye yeh sirf screen par hai."),

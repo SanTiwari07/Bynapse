@@ -133,20 +133,51 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             askedAt = askedAtMs
             firstSoundAt = 0
             mouth.onFirstSound = ::firstSound
-            val reply = runCatching { assistant.reply(text) { if (!hushed) mouth.say(it) } }
+            val reply = runCatching { assistant.reply(text, ::speak) }
                 .getOrElse { Reply("Sorry, something went wrong on the phone.", Route.CHAT, false, note = it.javaClass.simpleName) }
-            runCatching { file.write(memory.toJson()) }.onFailure { status = "Could not save memory" }
-            facts = memory.all()
-            cloudLog = gateway.log
-            spentInr = meter.spentInr
-            // Speech usually starts just after the first sentence is ready.
-            val waitUntil = SystemClock.elapsedRealtime() + 1_500
-            while (firstSoundAt == 0L && !hushed && SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(10)
-            val line = Line(text, reply, firstSoundAt.takeIf { it > 0 }?.minus(askedAt))
-            replace(waiting, line)
-            busy = mine != latest.get() && lines.any { it.reply == null }
-            onDone(line)
-            runCatching { assistant.prepareForNextTurn() }
+            finish(waiting, reply, mine, onDone)
+        }
+    }
+
+    private fun finish(waiting: Line, reply: Reply, mine: Int, onDone: (Line) -> Unit) {
+        runCatching { file.write(memory.toJson()) }.onFailure { status = "Could not save memory" }
+        facts = memory.all()
+        cloudLog = gateway.log
+        spentInr = meter.spentInr
+        // Speech usually starts just after the first sentence is ready.
+        val waitUntil = SystemClock.elapsedRealtime() + 1_500
+        while (firstSoundAt == 0L && !hushed && SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(10)
+        val line = Line(waiting.user, reply, firstSoundAt.takeIf { it > 0 }?.minus(askedAt))
+        replace(waiting, line)
+        busy = mine != latest.get() && lines.any { it.reply == null }
+        onDone(line)
+        runCatching { assistant.prepareForNextTurn() }
+    }
+
+    /** The two voices never talk over each other. */
+    private fun speak(sentence: String) {
+        while (cloudSpeaking && !hushed) Thread.sleep(10)
+        if (!hushed) mouth.say(sentence)
+    }
+
+    val waitingQuestion: String? get() = assistant.waitingQuestion
+
+    /** Call when the network is back: says the answer that had to wait, without being asked again. */
+    fun answerWaiting(onDone: (Line) -> Unit = {}) {
+        val question = assistant.waitingQuestion ?: return
+        busy = true
+        val mine = latest.incrementAndGet()
+        val waiting = Line(question, null, null).also { lines += it }
+        worker.execute {
+            running = mine
+            speak(assistant.backOnline(question))
+            while (phoneSpeaking && !hushed) Thread.sleep(10)
+            askedAt = SystemClock.elapsedRealtime()
+            firstSoundAt = 0
+            mouth.onFirstSound = ::firstSound
+            val reply = runCatching { assistant.answerWaiting(::speak) }.getOrNull()
+                ?: Reply("Sorry, something went wrong on the phone.", Route.LIVE_INFO, false)
+            finish(waiting, reply, mine, onDone)
         }
     }
 

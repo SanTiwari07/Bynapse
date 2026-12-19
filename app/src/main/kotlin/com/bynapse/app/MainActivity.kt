@@ -2,6 +2,8 @@ package com.bynapse.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -17,9 +19,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import com.bynapse.app.ui.*
 import com.bynapse.core.Language
 import com.bynapse.core.Route
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private lateinit var ears: Ears
+    private lateinit var heyBuddy: HeyBuddy
+    private var wakes by mutableIntStateOf(0)
+    private var wakeReady by mutableStateOf(false)
+    private var onScreen by mutableStateOf(false)
     private var listening by mutableStateOf(false)
     private var heard by mutableStateOf("")
     private var languages by mutableStateOf(emptyMap<String, String>())
@@ -37,13 +44,31 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // Android slows the model down when the screen is off.
         ears = Ears(this)
         eyes = Eyes(this)
+        heyBuddy = HeyBuddy(this) { wakes++ }
         val buddy = buddy ?: Buddy(applicationContext).also { buddy = it }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askForMic.launch(Manifest.permission.RECORD_AUDIO)
         ears.checkLanguages(listOf("en-IN", "hi-IN")) { languages = it }
         setContent { Screen(buddy) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        onScreen = true
+    }
+
+    /** The microphone is used only while the app is on the screen. */
+    override fun onStop() {
+        onScreen = false
+        heyBuddy.stop()
+        if (listening) {
+            ears.cancel()
+            listening = false
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        heyBuddy.close()
         ears.close()
         super.onDestroy()
     }
@@ -77,6 +102,8 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    /** Tells the user "go ahead" after "Hey Buddy". */
+    private val ready by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
     private var handsFree by mutableStateOf(false)
     private var reading by mutableStateOf(false)
 
@@ -97,11 +124,27 @@ class MainActivity : ComponentActivity() {
         }
         val speaking = buddy.speaking
         val pending = buddy.busy || buddy.lines.lastOrNull()?.let { it.reply == null } == true
+        LaunchedEffect(Unit) { while (!heyBuddy.available) delay(200); wakeReady = true }
+        LaunchedEffect(handsFree, onScreen, buddy.ready, listening, pending, speaking, looking) {
+            if (handsFree && onScreen && buddy.ready && !listening && !pending && !speaking && !looking) heyBuddy.start() else heyBuddy.stop()
+        }
+        LaunchedEffect(online, listening, pending, speaking, buddy.lines.size) {
+            if (online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
+                delay(700) // The network needs a moment after it reports ready.
+                buddy.answerWaiting()
+            }
+        }
+        LaunchedEffect(wakes) {
+            if (wakes == 0 || listening) return@LaunchedEffect
+            ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+            delay(120) // Let the tone finish, so the recognizer does not hear it.
+            toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+        }
         BynapseScreen(
             ScreenState(
                 ready = buddy.ready, status = buddy.status, online = online, busy = pending,
                 listening = listening, heard = heard, speaking = speaking, hindi = hindi,
-                handsFree = handsFree, handsFreeAvailable = false, languages = languages,
+                handsFree = handsFree, handsFreeAvailable = wakeReady, languages = languages,
                 voices = buddy.offlineVoices().mapValues { it.value.size },
                 lines = buddy.lines.toList(), spentInr = buddy.spentInr, cloudLog = buddy.cloudLog,
                 facts = buddy.facts, looking = looking, reading = reading,
@@ -117,7 +160,10 @@ class MainActivity : ComponentActivity() {
                 },
                 send = { heard = ""; buddy.hush(); ask(buddy, it) },
                 newChat = { heard = ""; buddy.hush(); buddy.startChat() },
-                setHindi = { hindi = it }, setHandsFree = { handsFree = it },
+                setHindi = { hindi = it }, setHandsFree = {
+                    handsFree = it
+                    if (it && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askForMic.launch(Manifest.permission.RECORD_AUDIO)
+                },
                 forget = { buddy.forget(it) },
                 camera = { openCamera(if (hindi) Language.HINDI else Language.ENGLISH) },
                 openPreview = { eyes.open(this, it) }, releasePreview = eyes::close,
