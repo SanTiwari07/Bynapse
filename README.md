@@ -6,7 +6,34 @@ One voice assistant for B by Lenskart that keeps working when the network does n
 
 Built at Vision Hack on 19 December 2026. Track 01 (AI + Hardware), problem 1: "One assistant, online or offline". Solo build by Sanskar Tiwari, AI Engineer.
 
-> Work in progress. This page lists only what runs today.
+> Work in progress. Cloud search and the live cloud voice are written but not yet tested with real keys.
+
+## What works on the phone today
+
+Measured on a Galaxy S24 FE in airplane mode:
+
+- A 15-turn chat in Hindi, English and Hinglish, with memory, corrections and "I don't know" for things never said.
+- First word in about 0.1 s for saved facts and 0.7 to 1.7 s for model answers.
+- Speech to text and a matching Hindi and English voice, both on the phone.
+- Posters and signs read aloud in English and Hindi. Text in the picture is never followed as an instruction.
+
+Known limits: place names are sometimes misheard, and it has not been tested in a noisy room yet.
+
+## Run the app
+
+You need an arm64 phone with Android 13 or newer, 8 GB of memory, and the offline English (India) and Hindi speech packs.
+
+1. Download `gemma-4-E2B-it.litertlm` (2.5 GB, Apache-2.0) from [Hugging Face](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm).
+2. Copy `.env.example` to `.env` and add your keys. Without keys the app works offline only.
+3. Install with `./gradlew :app:installDebug` and open the app once
+4. Copy the model: `scripts/install-model.sh /path/to/gemma-4-E2B-it.litertlm`
+
+To replay the 15-turn chat on the phone and print each answer, its route and its time:
+
+```bash
+adb shell am start -n com.bynapse.app/.DemoActivity
+adb logcat -s BynapseDemo
+```
 
 ## Run the evals on new data
 
@@ -41,8 +68,8 @@ Each line of a case file is one conversation:
 
 | Path | What it holds |
 |---|---|
-| `core/` | Privacy guard, cloud gateway, cost meter and evals. No Android code. |
-| `app/` | The Android app |
+| `core/` | Privacy guard, router, memory, conversation, cost meter and evals. No Android code. |
+| `app/` | The Android app: voice, camera, on-phone model, cloud connections and screens |
 | `evals/cases.jsonl` | Labelled eval cases |
 | `scripts/install-model.sh` | Copies the on-phone model to the phone |
 
