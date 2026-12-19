@@ -1,4 +1,5 @@
 """Copy failed synthetic definitions locally. No replies, payloads or automatic replays."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -12,9 +13,13 @@ def require(condition):
 
 def failures(source, report):
     # Keep original JSONL lines so no field from a phone report can enter the replay file.
-    lines = [s for s in source.read_text(encoding="utf-8-sig").splitlines() if s.strip()]
+    original = source.read_bytes()
+    lines = [s for s in original.decode("utf-8-sig").splitlines() if s.strip()]
     data = json.loads(report.read_text(encoding="utf-8-sig"))
     require("error" not in data)
+    # Earlier reports lack this field. New ones bind the replay to the exact file the phone read.
+    if "sourceSha256" in data:
+        require(data["sourceSha256"] == hashlib.sha256(original).hexdigest())
     rows, summary = data["cases"], data["summary"]
     require(lines and len(lines) == len(rows) == summary["total"])
     seen, failed, turns = set(), [], 0

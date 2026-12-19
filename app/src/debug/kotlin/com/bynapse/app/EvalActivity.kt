@@ -15,6 +15,7 @@ import com.bynapse.core.Personal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -41,8 +42,12 @@ class EvalActivity : ComponentActivity() {
         val buddy = Buddy(applicationContext, "eval-start.enc")
         thread {
             val report = runCatching {
-                val cases = File(dir, "phone.jsonl").readLines().filter(String::isNotBlank).map(::JSONObject)
+                val source = File(dir, "phone.jsonl").readBytes()
+                val digest = MessageDigest.getInstance("SHA-256").digest(source).joinToString("") { "%02x".format(it) }
+                val cases = source.decodeToString().removePrefix("\uFEFF").lineSequence()
+                    .filter(String::isNotBlank).map(::JSONObject).toList()
                 require(cases.isNotEmpty()) { "No cases" }
+                require(cases.map { it.getString("id") }.distinct().size == cases.size) { "Duplicate case ID" }
                 val deadline = SystemClock.elapsedRealtime() + 90_000
                 while (!buddy.ready && SystemClock.elapsedRealtime() < deadline) {
                     check(buddy.status.startsWith("Loading") || buddy.ready) { buddy.status }
@@ -55,6 +60,7 @@ class EvalActivity : ComponentActivity() {
                     }
                 }
                 JSONObject().put("summary", summary(results)).put("cases", JSONArray(results))
+                    .put("sourceSha256", digest)
                     .put("device", android.os.Build.MODEL).put("voices", JSONObject(buddy.offlineVoices()))
             }.getOrElse {
                 // Parser and service exception messages can include the original input.

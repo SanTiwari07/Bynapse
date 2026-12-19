@@ -13,7 +13,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-tasks.test { inputs.dir(rootDir.resolve("evals")) }
+tasks.test { inputs.file(rootDir.resolve("evals/cases.jsonl")) }
 
 tasks.register<JavaExec>("demoPhrases") {
     group = "verification"
@@ -32,4 +32,14 @@ tasks.register<JavaExec>("eval") {
     workingDir = rootDir
     jvmArgs("-Dstdout.encoding=UTF-8", "-Dfile.encoding=UTF-8")
     args((findProperty("cases") as String?) ?: "evals/cases.jsonl")
+}
+
+tasks.register<JavaExec>("review") {
+    group = "verification"
+    description = "Run the JVM tests and supplied cases, then audit the saved phone traces without calling providers."
+    dependsOn("test", "eval")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.bynapse.core.PhoneEvidenceKt")
+    workingDir = rootDir
+    jvmArgs("-Dstdout.encoding=UTF-8", "-Dfile.encoding=UTF-8")
 }

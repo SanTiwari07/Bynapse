@@ -10,8 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://youtu.be/UCR9wX7WliA"><b>▶ Watch the demo</b></a> ·
+  <a href="https://www.loom.com/share/e39928ac6e4b4553bf335678ec1f5fb3"><b>▶ Watch on Loom (5:00)</b></a> ·
+  <a href="https://youtu.be/UCR9wX7WliA">Watch on YouTube</a> ·
   <a href="docs/Bynapse%20-%20Vision%20Hack.pptx">Pitch deck</a> ·
+  <a href="evals/README.md">Run the checks</a> ·
   <a href="#app-walkthrough">Screenshots</a> ·
   <a href="#how-buddy-decides">Architecture</a> ·
   <a href="#phone-tests">Results</a> ·
@@ -21,6 +23,16 @@
 **Bynapse** is an Android voice assistant prototype for **B by Lenskart**. The phone stands in for the glasses. Buddy can remember plans, read signs and update a packing list offline. Questions that need fresh information can wait for the signal to return.
 
 **[Try Buddy on AWS Amplify](https://main.d1i1uo91g4vze7.amplifyapp.com/#try)** · **[Download the signed Android APK](https://main.d1i1uo91g4vze7.amplifyapp.com/bynapse-demo.apk)** · [Install guide and QR code](https://main.d1i1uo91g4vze7.amplifyapp.com/#install)
+
+## Verify the build on new inputs
+
+With JDK 17+ at the repository root, replace the quoted path with any [core case file](evals/README.md#try-your-own-input). The first build downloads Gradle dependencies. The checks need no phone, model download or API key.
+
+```bash
+./gradlew :core:review "-Pcases=evals/cases.jsonl"
+```
+
+This runs the Kotlin tests, sends the supplied cases through an in-memory transport and audits [saved phone traces](evals/README.md#what-the-phones-recorded). The bundled suite includes 121 privacy and routing cases. The trace audit checks an earlier failure alongside a later passing run. It makes no paid calls.
 
 ## The metro test
 
@@ -33,6 +45,8 @@ You’re on the Bengaluru Metro, planning a trip to Mumbai. You tell Buddy, “M
 You changed the time. You never repeated the place. Now ask about a flight you never mentioned. Buddy says, **“I don’t know. You haven’t told me that.”**
 
 In the [15-turn phone test](evals/live.jsonl), Buddy also kept track of a charger, handled a private PIN and queued a weather question. Only the weather request needed the network. The test used typed prompts and simulated the signal change inside the app.
+
+**14 of 15 turns stayed local.** An [earlier live run](evals/verified.json) cost an estimated **₹0.3642** for the chat. A [later run](evals/traces/s24-live.jsonl) cost **₹0.3302**. Both came in below the **₹1** target. The separate café search has its own bill.
 
 <p align="center">
   <a href="evals/verified.json"><img src="readme/brand/metro-test.jpg" width="100%" alt="Galaxy S24 FE test. Fourteen of fifteen turns stayed on the phone. Turn 13 resumed the weather request. Estimated cloud cost for the conversation was ₹0.36."></a>
@@ -203,13 +217,14 @@ The [phrase suite](core/src/test/kotlin/com/bynapse/core/DemoPhrases.kt) writes 
 <summary><b>Phone suites, visual fixtures, speech checks and regression reports</b></summary>
 
 ```bash
-./gradlew :core:eval -Pcases=/full/path/to/new.jsonl
+./gradlew :core:eval "-Pcases=/full/path/to/new.jsonl"
 scripts/phone-evals.sh evals/phone.jsonl SERIAL
 scripts/phone-evals.sh evals/edge.jsonl SERIAL
 scripts/phone-evals.sh evals/rehearsal.jsonl SERIAL
 scripts/phone-evals.sh evals/visual.jsonl SERIAL
 scripts/phone-evals.sh evals/stress.jsonl SERIAL
 scripts/phone-evals.sh evals/guards.jsonl SERIAL
+scripts/phone-evals.sh evals/ps1.jsonl SERIAL
 scripts/phone-evals.sh evals/commands.jsonl SERIAL
 scripts/phone-evals.sh evals/recording-items.jsonl SERIAL
 scripts/phone-evals.sh evals/live.jsonl SERIAL  # optional, spends provider quota

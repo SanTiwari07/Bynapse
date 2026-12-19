@@ -91,6 +91,7 @@ class EgressGuard(private val vault: SecretVault) {
     private var recentDigits = ""
     private var recentLiteralDigits = ""
     private var awaitingPassword = false
+    private var awaitingPrivateNote = false
     private var recentSecretIsNumber = false
     private var fragments = ""
     private var awaitingDigits = false
@@ -100,7 +101,7 @@ class EgressGuard(private val vault: SecretVault) {
     /** A pending password can itself sound like a confirmation or a camera command. */
     @Synchronized
     fun permitsReviewCommand(text: String): Boolean =
-        !awaitingPassword && !mentionsSecret(text) && !vault.foundIn(text)
+        !awaitingPassword && !awaitingPrivateNote && !mentionsSecret(text) && !vault.foundIn(text)
 
     /** Reading a draft in a dialog must not advance the conversation's privacy state. */
     @Synchronized
@@ -110,18 +111,21 @@ class EgressGuard(private val vault: SecretVault) {
     fun inspect(turn: String, context: List<String> = emptyList()): Verdict {
         val mentions = mentionsSecret(turn)
         val normalized = SpokenDigits.normalize(turn)
+        val marked = mentions && PRIVATE_DIRECTIVE.containsMatchIn(normalized)
+        val privateNote = marked || awaitingPrivateNote
         val labels = if (mentions) PASSWORD.findAll(normalized).toList() else emptyList()
         val password = labels.lastOrNull()
-        val isPasswordItself = awaitingPassword
+        val pendingCode = awaitingDigits && MIXED_TOKEN.containsMatchIn(normalized.trimStart())
+        val isPasswordItself = awaitingPassword || pendingCode
         val forNumbers = if (mentions || isPasswordItself) turn else withoutScheduleTime(turn)
         val runs = SpokenDigits.runs(forNumbers)
         val bare = bareCode(turn, runs)
         val fragment = awaitingDigits && !MATH.containsMatchIn(turn) && isNumericFragment(turn, runs)
-        val guarded = mentions || privateTurnsLeft > 0 || fragment || isPasswordItself
+        val guarded = mentions || privateNote || privateTurnsLeft > 0 || fragment || isPasswordItself
         privateTurnsLeft = if (mentions || fragment) PRIVATE_FOLLOW_UP_TURNS else maxOf(0, privateTurnsLeft - 1)
         // A duration or exact calculation immediately after a PIN is still local work. Check
         // saved values first, and never treat a pending password as a command or calculation.
-        if ((guarded || bare) && !mentions && !isPasswordItself && !vault.foundIn(turn) &&
+        if ((guarded || bare) && !mentions && !privateNote && !isPasswordItself && !vault.foundIn(turn) &&
             (VideoCommand.seconds(turn) != null || VideoCommand.recording(turn) != null ||
                 Sums.answer(turn, Language.ENGLISH) != null)) {
             return Verdict.Block("local utility")
@@ -146,8 +150,12 @@ class EgressGuard(private val vault: SecretVault) {
                 awaitingDigits = fragments.length < 8
             }
         }
+        // "Keep this private, find cafés in Pune" applies to the request itself.
+        // Only a distinct lookup after a completed disclosure can be split off.
+        val noteLookup = if (privateNote) protectNote(turn, marked) else ""
         val outgoing = when {
             isPasswordItself || fragment -> ""
+            privateNote -> noteLookup
             password != null -> if (labels.size == 1) requestAfterPassword(turn) else ""
             bare && !mentions -> ""
             !guarded -> turn.trim()
@@ -157,6 +165,14 @@ class EgressGuard(private val vault: SecretVault) {
         }
         if (mentions) recentSecretIsNumber = password == null
         if (isPasswordItself) learnPassword(turn)
+        if (pendingCode) awaitingDigits = false
+        // A verification code can contain letters, so remembering its digit stream
+        // alone does not protect it in a later lookup or camera readout.
+        if (mentions) for (label in CODE_LABEL.findAll(normalized)) {
+            val tail = normalized.substring(label.range.last + 1).trimStart()
+            if (wordCode(label, tail)) learnPassword(tail)
+            reversedPassword(normalized.take(label.range.first))?.let(::learnPassword)
+        }
         for (label in labels) {
             val tail = normalized.substring(label.range.last + 1)
             val before = normalized.take(label.range.first)
@@ -166,7 +182,7 @@ class EgressGuard(private val vault: SecretVault) {
         awaitingPassword = password != null && normalized.substring(password.range.last + 1).trim().trimEnd('.', '!', ',', ':', ';', '।').isBlank() &&
             !turn.trim().endsWith("?") && SpokenDigits.tokens(SpokenCommand.body(turn)).firstOrNull() !in ASK_PASSWORD &&
             reversedPassword(normalized.take(password.range.first)) == null
-        val holdsSecret = mentions || isPasswordItself || fragment || bare || vault.foundIn(turn) ||
+        val holdsSecret = mentions || privateNote || isPasswordItself || fragment || bare || vault.foundIn(turn) ||
             (guarded && hasUnexplainedNumber(forNumbers))
 
         if (outgoing.isEmpty()) return Verdict.Block("private turn: no clearly public request to send", holdsSecret)
@@ -252,6 +268,37 @@ class EgressGuard(private val vault: SecretVault) {
         LOOKUP_VERB.find(spoken)?.let { learn(spoken.take(it.range.first)) }
     }
 
+    /** Protect explicitly private facts even if they have no credential label or digits.
+     * Replayed by restore(), so the same checks apply to old context and delayed requests. */
+    private fun protectNote(turn: String, marked: Boolean): String {
+        val body = PRIVATE_DIRECTIVE.replace(SpokenCommand.body(turn), " ").trim(' ', ',', ';', ':', '।')
+        awaitingPrivateNote = marked && body.isBlank()
+        if (body.isBlank()) return ""
+
+        val boundary = turn.indexOfLast { it in ",;\n।" }
+        val prefix = if (boundary < 0) "" else turn.take(boundary)
+        val disclosure = PRIVATE_DIRECTIVE.replace(SpokenCommand.body(prefix), " ").trim()
+        val lookup = turn.substring(boundary + 1).trim().trimEnd('?', '.', '!', '।')
+        val words = SpokenDigits.tokens(lookup)
+        val split = marked && PRIVATE_DIRECTIVE.containsMatchIn(SpokenDigits.normalize(prefix)) &&
+            NOTE_ASSIGNMENT.containsMatchIn(disclosure) && lookup.isNotBlank() &&
+            turn.none { it in "\"'“”‘’\u0060" } && !mentionsSecret(lookup) &&
+            words.none { it in POSSESSIVES || it in POINTERS } && !CLAUSE.containsMatchIn(lookup) &&
+            (words.firstOrNull() in LOOKUP_START || words.any { it in WEATHER }) && publicRequests(lookup) == lookup
+        val note = if (split) disclosure else body
+        // Keep the phrase and its significant words. A later query can repeat just a
+        // name or a location without repeating "my address is" or the privacy cue.
+        // An assigned value can itself be a common request word, e.g. "my alias is Weather".
+        NOTE_VALUE.find(note)?.groupValues?.get(1)?.let(vault::addPassword)
+        val content = SpokenDigits.tokens(note).filterNot {
+            it in NOTE_FILLERS || it in POSSESSIVES || it in POINTERS || it in REQUEST_WORDS ||
+                it in LOCATION_WORDS || it in WEATHER || it in SECRET_WORDS
+        }
+        content.forEach(vault::addPassword)
+        if (content.size > 1) vault.add(content.joinToString(""))
+        return if (split) lookup else ""
+    }
+
     /** A completed numeric code can end before a distinct lookup even without an ASR comma.
      * Keep a known trailing city in the query, never an arbitrary clause after the comma. */
     private fun requestAfterCode(turn: String): String? {
@@ -335,6 +382,15 @@ class EgressGuard(private val vault: SecretVault) {
     companion object {
         private const val PRIVATE_FOLLOW_UP_TURNS = 2
 
+        private val PRIVATE_DIRECTIVE = Regex(
+            """(?<![\p{L}\p{M}\p{N}])(?:keep (?:it|this|that) (?:private|secret|confidential)|""" +
+                """(?:this is )?confidential|(?:do not|don['’]?t) share (?:this|it)|""" +
+                """kisi ko mat batana|किसी को मत बताना|इसे निजी रखो)(?![\p{L}\p{M}\p{N}])""")
+        private val NOTE_ASSIGNMENT = Regex("""(?:\s(?:is|was|hai|है)\s+|[:=]\s*)[\p{L}\p{N}]|[\p{L}\p{M}\p{N}] (?:hai|है)$""")
+        private val NOTE_VALUE = Regex("""(?:\s(?:is|was|hai|है)\s+|[:=]\s*)([^,;।\n]+)""")
+        private val NOTE_FILLERS = setOf("a", "an", "the", "to", "of", "for", "was", "and", "i", "am",
+            "remember", "please", "name", "nickname", "address", "hometown", "naam", "नाम", "ka", "का", "hai", "है")
+
         private val SECRET_WORDS = setOf(
             "pin", "pins", "mpin", "otp", "otps", "password", "passwords", "passcode", "passphrase", "passkey",
             "cvv", "cvc", "aadhaar", "aadhar", "secret", "confidential", "गुप्त",
@@ -377,6 +433,17 @@ class EgressGuard(private val vault: SecretVault) {
         }
 
         private val PASSWORD = Regex("""(?:pass[\s.-]?(?:words?|code|phrase|key)|pwd\b|secret\b|पास\s?(?:वर्ड|कोड)|सीक्रेट)(?:\s*(?:is\b|hai\b|है|was\b|=|:))?""")
+        private const val CODE_ALIAS = """(?:(?:private|security|verification|login|one[ -]time|suraksha)[ -]code|(?:सुरक्षा|गुप्त|प्राइवेट|वेरिफिकेशन|सिक्योरिटी|लॉगिन|सत्यापन) कोड)"""
+        private val CODE_LABEL = Regex(
+            """(?<![\p{L}\p{M}\p{N}])(?:$CODE_ALIAS|(?:my|mera|atm|bank|upi)?(?:o[ .-]?t[ .-]?p|p[ .-]?i[ .-]?n)|ओ ?टी ?पी|पिन)""" +
+                """(?![\p{L}\p{M}\p{N}])(?: (?:number|कोड|नंबर))?(?:\s*(?:is\b|hai\b|है|was\b|=|:))?""")
+        private val MIXED_TOKEN = Regex("""^(?=[\p{L}\p{M}\d]*\d)(?=[\p{L}\p{M}\d]*\p{L})[\p{L}\p{M}\d]+""")
+        private fun wordCode(label: MatchResult, tail: String): Boolean {
+            if (MIXED_TOKEN.containsMatchIn(tail)) return true
+            if (!ASSIGNMENT.containsMatchIn(label.value)) return false
+            val token = SpokenDigits.tokens(tail).firstOrNull() ?: return false
+            return token.any(Char::isLetter) && SpokenDigits.runs(token).isEmpty() && token !in ASK_PASSWORD
+        }
         private val ASSIGNMENT = Regex("""(?:\s(?:is|was|hai|है)|[=:])$""")
         private val MATH = Regex("""[%+×*/÷=]""")
         private val DURATION_FOR = Regex("""\bfor\s+(?=(?:[\p{L}\p{M}\d]+[ -])?[\p{L}\p{M}\d]+[ -]?(?:seconds?|secs?|s|सेकंड|सेकेंड)(?=\s|[.,!?।]|$))""")
@@ -396,6 +463,7 @@ class EgressGuard(private val vault: SecretVault) {
 
         internal fun givesPassword(text: String): Boolean {
             val normalized = SpokenDigits.normalize(text)
+            if (CODE_LABEL.findAll(normalized).any { wordCode(it, normalized.substring(it.range.last + 1).trimStart()) }) return true
             val label = PASSWORD.findAll(normalized).lastOrNull() ?: return false
             val tail = normalized.substring(label.range.last + 1)
             return hasValue(tail) || (ASSIGNMENT.containsMatchIn(label.value) && SpokenDigits.tokens(tail).isNotEmpty())
@@ -446,7 +514,9 @@ class EgressGuard(private val vault: SecretVault) {
             if (("pin" in words || "pincode" in words) && postalQuery(text)) return false
             if ("password" in words && PASSWORD_ADVICE.matches(SpokenDigits.normalize(text).trim().trimEnd('?', '.', '!', '।'))) return false
             if (words.any { it in SECRET_WORDS }) return true
-            if (words.any { it in GLUED } || PASSWORD.containsMatchIn(SpokenDigits.normalize(text))) return true
+            val normalized = SpokenDigits.normalize(text)
+            if (words.any { it in GLUED } || PASSWORD.containsMatchIn(normalized) ||
+                CODE_LABEL.containsMatchIn(normalized) || PRIVATE_DIRECTIVE.containsMatchIn(normalized)) return true
             val joined = words.joinToString(" ", " ", " ")
             if (SECRET_PHRASES.any { " $it " in joined }) return true
             if (words.none { it in PIN_MISHEARD || it in ACCOUNT_WORDS } &&
