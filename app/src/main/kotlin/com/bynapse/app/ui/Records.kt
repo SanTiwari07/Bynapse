@@ -16,15 +16,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import com.bynapse.app.Line
 import com.bynapse.core.*
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val India = ZoneId.of("Asia/Kolkata")
-private val Date = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH)
-
 @Composable
-private fun PrivateText(value: String) {
+internal fun PrivateText(value: String) {
     var shown by remember(value) { mutableStateOf(false) }
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) { if (!focused) shown = false }
@@ -54,7 +49,7 @@ internal fun Transcript(s: ScreenState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun Conversation(s: ScreenState, modifier: Modifier) {
+internal fun Conversation(s: ScreenState, modifier: Modifier, actions: ScreenActions, openPacking: () -> Unit) {
     val list = rememberLazyListState()
     val hidden = privacy(s)
     var height by remember { mutableIntStateOf(0) }
@@ -66,13 +61,13 @@ internal fun Conversation(s: ScreenState, modifier: Modifier) {
         if (s.lines.isEmpty() && s.heard.isEmpty()) {
             item { Text("Start with your voice or keyboard.", color = Muted) }
         }
-        itemsIndexed(s.lines) { index, line -> Exchange(line, hidden[index]) }
+        itemsIndexed(s.lines) { index, line -> Exchange(line, hidden[index], s, actions, openPacking) }
         if (s.heard.isNotEmpty()) item { Transcript(s) }
     }
 }
 
 @Composable
-private fun Exchange(line: Line, hidden: Boolean) {
+private fun Exchange(line: Line, hidden: Boolean, state: ScreenState, actions: ScreenActions, openPacking: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.align(Alignment.End).padding(start = 24.dp).clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
             .background(Panel).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -96,6 +91,7 @@ private fun Exchange(line: Line, hidden: Boolean) {
             Text("$source  ·  first word $time", Modifier.padding(start = 6.dp), color = tint, fontSize = 15.sp,
                 fontWeight = FontWeight.Medium)
         }
+        if (reply.evidence.isNotEmpty()) Evidence(state, actions, reply.evidence, reply.expanded, openPacking)
         reply.note?.let { Text(it, Modifier.padding(top = 6.dp), color = Muted, fontSize = 15.sp) }
     }
 }
@@ -141,43 +137,6 @@ internal fun CloudLog(s: ScreenState) {
                 }
                 Text("${call.outcome}  ·  ${call.latencyMs} ms", color = if (call.outcome.equals("ok", true)) Mint else Ice,
                     fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun History(facts: List<Fact>, forget: (Int) -> Unit) {
-    var lockedOnly by remember { mutableStateOf(false) }
-    val visible = if (lockedOnly) facts.filter { it.isPrivate } else facts
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Text("History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            Text("Saved on this phone", Modifier.padding(vertical = 6.dp), color = Muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (onlyPrivate in listOf(false, true)) {
-                    FilterChip(lockedOnly == onlyPrivate, { lockedOnly = onlyPrivate },
-                        label = { Text(if (onlyPrivate) "Private" else "All", fontSize = 16.sp) },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Cyan, selectedLabelColor = Navy))
-                }
-            }
-            if (visible.isEmpty()) Text(if (lockedOnly) "No private facts" else "Nothing saved yet",
-                Modifier.padding(top = 24.dp), color = Muted)
-        }
-        for ((date, group) in visible.asReversed().groupBy { it.date(India) }) {
-            item { Text(date.format(Date), Modifier.padding(top = 12.dp), color = Steel,
-                fontWeight = FontWeight.Medium) }
-            items(group, key = Fact::id) { fact ->
-                Row(Modifier.fillMaxWidth().tile(16.dp).padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        if (fact.isPrivate) PrivateText(fact.text)
-                        else Text(fact.text, fontSize = 18.sp, lineHeight = 27.sp)
-                    }
-                    Tool(Mark.Delete, "Delete saved fact") { forget(fact.id) }
-                }
             }
         }
     }
