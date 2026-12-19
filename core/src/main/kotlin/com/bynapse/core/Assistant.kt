@@ -27,6 +27,8 @@ class Assistant(
     private val gateway: CloudGateway,
     private val phone: PhoneModel,
     private val isOnline: () -> Boolean,
+    /** True once the user has interrupted this turn: stop talking and spend nothing more. */
+    private val interrupted: () -> Boolean = { false },
 ) {
     private val turns = ArrayDeque<Turn>()
 
@@ -125,6 +127,7 @@ class Assistant(
             return true
         }
         phone.generate(system, prompt) { piece -> sentences.add(piece).all(::check) }
+        if (interrupted()) return Reply(spoken.toString().trim().ifEmpty { "…" }, route, usedCloud = web != null, note = "Stopped")
         if (!unknown) sentences.rest()?.let(::check)
         if (unknown || spoken.isBlank()) {
             val line = say(language, Line.UNKNOWN)
@@ -150,6 +153,7 @@ class Assistant(
             web = found as? CloudResult.Answer ?: return onlyPhone(Line.OFFLINE, (found as CloudResult.StayLocal).reason)
         }
         for (kind in listOf(CloudKind.LIVE, CloudKind.TEXT)) {
+            if (interrupted()) return Reply("…", route, usedCloud = true, note = "Stopped")
             val worst = if (kind == CloudKind.LIVE) GeminiLive.worstCaseInr(verdict, web) else GeminiText.worstCaseInr(verdict, web)
             val answer = gateway.send(kind, verdict, worst, web) as? CloudResult.Answer ?: continue
             if (!answer.alreadySpoken) speak(answer.text)

@@ -26,6 +26,7 @@ import com.bynapse.core.SecretVault
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 data class Line(val user: String, val reply: Reply?, val firstSoundMs: Long?)
 
@@ -49,8 +50,11 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     private val file = MemoryFile(context, memoryName)
     private val memory = Memory()
     private val guard = EgressGuard(SecretVault())
-    private val mouth = Mouth(context) { }
-    private val cloud = Cloud { firstSound() }
+    private var phoneSpeaking by mutableStateOf(false)
+    private var cloudSpeaking by mutableStateOf(false)
+    val speaking: Boolean get() = phoneSpeaking || cloudSpeaking
+    private val mouth = Mouth(context) { phoneSpeaking = it }
+    private val cloud = Cloud({ firstSound() }, { cloudSpeaking = it })
     private val model = LocalModel(context)
     private val phoneModel = object : PhoneModel {
         private var prepared: Pair<String, Conversation>? = null
@@ -75,7 +79,10 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
 
     @Volatile private var askedAt = 0L
     @Volatile private var firstSoundAt = 0L
-    @Volatile private var hushed = false
+    /** Each question gets a number. An older answer stops as soon as the user asks again or taps to interrupt. */
+    private val latest = AtomicInteger()
+    @Volatile private var running = 0
+    private val hushed get() = running != latest.get()
 
     init {
         startChat()
@@ -97,7 +104,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     fun startChat() {
         meter = CostMeter()
         gateway = CloudGateway(guard, meter, cloud.transports, cloud.searchInr)
-        assistant = Assistant(memory, guard, gateway, phoneModel, ::isOnline)
+        assistant = Assistant(memory, guard, gateway, phoneModel, ::isOnline) { hushed }
         lines.clear()
         spentInr = 0.0
         cloudLog = emptyList()
@@ -105,12 +112,12 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
 
     /** Reads out what the camera saw. */
     fun readScene(look: Look, language: Language, onDone: (Line) -> Unit = {}) {
-        hushed = false
-        lines += Line("📷", null, null)
-        val index = lines.lastIndex
+        val mine = latest.incrementAndGet()
+        val waiting = Line("📷", null, null).also { lines += it }
         worker.execute {
+            running = mine
             val line = Line("📷", assistant.readScene(look, language) { if (!hushed) mouth.say(it) }, null)
-            if (index < lines.size) lines[index] = line
+            replace(waiting, line)
             onDone(line)
         }
     }
@@ -119,13 +126,13 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     fun ask(text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), onDone: (Line) -> Unit = {}) {
         if (!ready || text.isBlank()) return
         busy = true
-        hushed = false
-        askedAt = askedAtMs
-        firstSoundAt = 0
-        lines += Line(text, null, null)
-        val index = lines.lastIndex
-        mouth.onFirstSound = ::firstSound
+        val mine = latest.incrementAndGet()
+        val waiting = Line(text, null, null).also { lines += it }
         worker.execute {
+            running = mine
+            askedAt = askedAtMs
+            firstSoundAt = 0
+            mouth.onFirstSound = ::firstSound
             val reply = runCatching { assistant.reply(text) { if (!hushed) mouth.say(it) } }
                 .getOrElse { Reply("Sorry, something went wrong on the phone.", Route.CHAT, false, note = it.javaClass.simpleName) }
             runCatching { file.write(memory.toJson()) }.onFailure { status = "Could not save memory" }
@@ -136,11 +143,17 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             val waitUntil = SystemClock.elapsedRealtime() + 1_500
             while (firstSoundAt == 0L && !hushed && SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(10)
             val line = Line(text, reply, firstSoundAt.takeIf { it > 0 }?.minus(askedAt))
-            if (index < lines.size) lines[index] = line
-            busy = false
+            replace(waiting, line)
+            busy = mine != latest.get() && lines.any { it.reply == null }
             onDone(line)
             runCatching { assistant.prepareForNextTurn() }
         }
+    }
+
+    /** Does nothing if a new chat has started since. */
+    private fun replace(waiting: Line, line: Line) {
+        val index = lines.indexOfFirst { it === waiting }
+        if (index >= 0) lines[index] = line
     }
 
     fun forget(id: Int) = worker.execute {
@@ -151,7 +164,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
 
     /** Tap to interrupt. */
     fun hush() {
-        hushed = true
+        latest.incrementAndGet()
         mouth.hush()
         cloud.hush()
     }
@@ -168,7 +181,6 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     private fun firstSound() { if (firstSoundAt == 0L) firstSoundAt = SystemClock.elapsedRealtime() }
-
 
     private companion object {
         val COMMON_HINTS = listOf("Buddy", "PIN", "OTP", "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")

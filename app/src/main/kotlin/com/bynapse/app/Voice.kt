@@ -26,6 +26,7 @@ import java.util.concurrent.Executors
 class Ears(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private val main = Handler(Looper.getMainLooper())
+    private var session = 0
 
     interface Listener {
         fun onPartial(text: String)
@@ -52,39 +53,43 @@ class Ears(private val context: Context) {
         }
         val engine = recognizer ?: SpeechRecognizer.createOnDeviceSpeechRecognizer(context).also { recognizer = it }
         engine.cancel()
+        val mine = ++session
         engine.setRecognitionListener(object : RecognitionListener {
             // Some phones send the finished words as "partial" results and then an empty final one.
             private val finished = StringBuilder()
             private var current = ""
-            private var answered = false
             private fun heard() = "$finished $current".trim()
 
-            private fun answer(text: String) {
-                if (answered) return
-                answered = true
-                if (text.isNotEmpty()) listener.onText(text) else listener.onError(NOT_HEARD)
+            /** Ends this session once. Anything that arrives later, or after a cancel, is ignored. */
+            private fun end(report: () -> Unit) {
+                if (session != mine) return
+                session++
+                report()
             }
+            private fun answer(text: String) = end { if (text.isNotEmpty()) listener.onText(text) else listener.onError(NOT_HEARD) }
 
             override fun onPartialResults(results: Bundle) {
+                if (session != mine) return
                 val text = text(results) ?: return
                 if (results.getBoolean("final_result")) { finished.append(' ').append(text); current = "" } else current = text
                 listener.onPartial(heard())
             }
             override fun onEndOfSpeech() {
+                if (session != mine) return
                 listener.onEndOfSpeech()
                 // The final result takes about a second more and rarely changes the words already heard.
-                main.postDelayed({ if (!answered && heard().isNotEmpty()) { answer(heard()); engine.cancel() } }, SETTLE_MS)
+                main.postDelayed({ if (session == mine && heard().isNotEmpty()) { engine.cancel(); answer(heard()) } }, SETTLE_MS)
             }
             override fun onResults(results: Bundle) = answer(text(results) ?: heard())
-            override fun onError(error: Int) = if (answered) Unit else when (error) {
+            override fun onError(error: Int) = when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> answer(heard())
                 SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
-                    listener.onError("The offline $languageTag speech pack is not installed")
-                SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
+                    end { listener.onError("The offline $languageTag speech pack is not installed") }
+                SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> end {
                     close()
                     listener.onError("The speech service restarted. Please try again")
                 }
-                else -> listener.onError("Speech error $error")
+                else -> end { listener.onError("Speech error $error") }
             }
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
@@ -98,9 +103,13 @@ class Ears(private val context: Context) {
     /** The user finished speaking. */
     fun finish() { recognizer?.stopListening() }
 
-    fun cancel() { recognizer?.cancel() }
+    fun cancel() {
+        session++
+        recognizer?.cancel()
+    }
 
     fun close() {
+        session++
         recognizer?.destroy()
         recognizer = null
     }
@@ -143,7 +152,9 @@ class Ears(private val context: Context) {
 }
 
 /** Text to speech using only voices that are installed on the phone. */
-class Mouth(context: Context, private val onReady: () -> Unit) {
+class Mouth(context: Context, private val onSpeaking: (Boolean) -> Unit) {
+    private val queued = mutableSetOf<String>()
+    private var count = 0
     @Volatile var onFirstSound: (() -> Unit)? = null
     private var ready = false
     private val engine: TextToSpeech = TextToSpeech(context, { status -> ready = status == TextToSpeech.SUCCESS; started() }, GOOGLE_TTS)
@@ -154,16 +165,18 @@ class Mouth(context: Context, private val onReady: () -> Unit) {
     private fun started() {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String) { if (id != "warm-up") { onFirstSound?.invoke(); onFirstSound = null } }
-            override fun onDone(id: String) = Unit
-            @Deprecated("Deprecated in Java") override fun onError(id: String) = Unit
+            override fun onDone(id: String) = finished(id)
+            override fun onStop(id: String, interrupted: Boolean) = finished(id)
+            @Deprecated("Deprecated in Java") override fun onError(id: String) = finished(id)
         })
         // Loading a voice takes about a second, so do it before the user is waiting.
         for (tag in listOf("hi-IN", "en-IN")) voiceFor(tag)?.let {
             engine.voice = it
             engine.speak("ok", TextToSpeech.QUEUE_ADD, Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0f) }, "warm-up")
         }
-        onReady()
     }
+
+    private fun finished(id: String) = synchronized(queued) { if (queued.remove(id) && queued.isEmpty()) onSpeaking(false) }
 
     private fun voiceFor(tag: String) = voices.firstOrNull { it.name == PREFERRED[tag] }
         ?: voices.filter { it.locale.toLanguageTag() == tag }.maxByOrNull { it.quality }
@@ -176,10 +189,16 @@ class Mouth(context: Context, private val onReady: () -> Unit) {
         if (!ready || sentence.isBlank()) return
         val hindi = sentence.any { it in 'ऀ'..'ॿ' }
         engine.voice = voiceFor(if (hindi) "hi-IN" else "en-IN") ?: return
-        engine.speak(sentence, TextToSpeech.QUEUE_ADD, null, sentence.hashCode().toString())
+        val id = synchronized(queued) { "s${count++}".also { queued += it } }
+        onSpeaking(true)
+        if (engine.speak(sentence, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finished(id)
     }
 
-    fun hush() { engine.stop() }
+    fun hush() {
+        engine.stop()
+        synchronized(queued) { queued.clear() }
+        onSpeaking(false)
+    }
     fun close() = engine.shutdown()
 
     private companion object {
@@ -189,7 +208,7 @@ class Mouth(context: Context, private val onReady: () -> Unit) {
 }
 
 /** Plays the cloud voice's 24 kHz audio as it arrives. */
-class PcmPlayer(private val onFirstSound: () -> Unit) {
+class PcmPlayer(private val onFirstSound: () -> Unit, private val onSpeaking: (Boolean) -> Unit) {
     private val queue = Executors.newSingleThreadExecutor()
     private val track = AudioTrack.Builder()
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -201,13 +220,20 @@ class PcmPlayer(private val onFirstSound: () -> Unit) {
     val seconds: Double get() = bytes / 2.0 / RATE
 
     fun write(pcm: ByteArray) {
-        if (bytes == 0L) { track.play(); onFirstSound() }
+        if (bytes == 0L) { track.play(); onFirstSound(); onSpeaking(true) }
         bytes += pcm.size
         queue.execute { if (!stopped) track.write(pcm, 0, pcm.size) }
     }
 
     fun finish() {
-        queue.execute { if (!stopped) track.stop(); track.release() }
+        queue.execute {
+            if (!stopped) {
+                track.stop()
+                Thread.sleep(600) // stop() still has to play up to half a second of buffered speech.
+            }
+            track.release()
+            onSpeaking(false)
+        }
         queue.shutdown()
     }
 

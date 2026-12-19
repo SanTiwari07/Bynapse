@@ -27,8 +27,9 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** The real network calls. Only CloudGateway can reach these, because only it can build a CloudRequest. */
-class Cloud(private val onFirstSound: () -> Unit) {
+class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boolean) -> Unit) {
     @Volatile private var player: PcmPlayer? = null
+    @Volatile private var answer: CompletableFuture<CloudReply>? = null
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).build()
@@ -43,7 +44,11 @@ class Cloud(private val onFirstSound: () -> Unit) {
     }
     val searchInr = Rates.searchInr(if (BuildConfig.BRAVE_API_KEY.isNotEmpty()) Rates.BRAVE_PER_QUERY else Rates.SERPER_PER_QUERY)
 
-    fun hush() { player?.hush() }
+    /** Stops the sound and the wait, so the next question is not held up. */
+    fun hush() {
+        player?.hush()
+        answer?.completeExceptionally(IOException("stopped by the user"))
+    }
 
     private fun text(request: CloudRequest) = GeminiText.parse(
         post("https://generativelanguage.googleapis.com/v1beta/models/${Rates.TEXT_MODEL}:generateContent",
@@ -74,8 +79,8 @@ class Cloud(private val onFirstSound: () -> Unit) {
 
     /** Text in, speech out. The microphone is never streamed. */
     private fun live(request: CloudRequest): CloudReply {
-        val done = CompletableFuture<CloudReply>()
-        val sound = PcmPlayer(onFirstSound).also { player = it }
+        val done = CompletableFuture<CloudReply>().also { answer = it }
+        val sound = PcmPlayer(onFirstSound, onSpeaking).also { player = it }
         val transcript = StringBuilder()
         var inputTokens: Int? = null
         var turnSent = false
