@@ -44,6 +44,35 @@ class AssistantTest {
         assertTrue(gateway.log.single().costInr > 0)
     }
 
+    @Test fun answersThePublicPartOfAMixedQuestion() {
+        val reply = say("My PIN is 4829, find lunch near Indiranagar")
+        assertTrue("Try Cafe Nut-Free." in reply.text)
+        assertTrue(memory.privateFacts().isNotEmpty())
+        assertTrue(sent.isNotEmpty() && sent.none { "4829" in it || "PIN" in it })
+    }
+
+    @Test fun packingPlacesAndPicturesNeverReachTheCloud() {
+        say("I kept my passport in the blue drawer")
+        say("I packed my charger")
+        memory.record("Camera", "photo", "photo", labels = listOf("laptop"), ocr = "Locker B12", media = "a.enc")
+        say("Where is my passport?")
+        say("What did I save today?")
+        assertTrue(memory.events().size >= 3)
+        say("What is the weather in Pune")
+        say("Compare a metro and a bike")
+        assertTrue(sent.size >= 3)
+        for (word in listOf("passport", "drawer", "charger", "laptop", "B12")) assertTrue(word, sent.none { word in it })
+    }
+
+    @Test fun aCorrectedTimeCannotBeReadBack() {
+        say("My meeting with Priya is at 4 PM in Indiranagar")
+        say("Actually meeting 5 baje kar di")
+        phoneSays = "Aapki meeting 4 PM par hai."
+        assertFalse("4" in say("Meri meeting kab hai?").text)
+        assertFalse("4 PM" in phonePrompts.last())
+        assertTrue("5 baje" in phonePrompts.last() && "Indiranagar" in phonePrompts.last())
+    }
+
     @Test fun routes() {
         val expected = mapOf(
             "My ATM PIN is 4829" to Route.SAVE_PRIVATE,
