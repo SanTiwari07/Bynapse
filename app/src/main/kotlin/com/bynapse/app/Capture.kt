@@ -35,14 +35,14 @@ import kotlinx.coroutines.*
 private val analysis = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
 @Composable
-fun Capture(video: Boolean, onClose: () -> Unit, onSaved: (media: String, labels: List<String>, ocr: String) -> Unit) {
+fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media: String, labels: List<String>, ocr: String) -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val owner = LocalLifecycleOwner.current
     val main = ContextCompat.getMainExecutor(context)
     val view = remember { PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
     var recording by remember { mutableStateOf<Recording?>(null) }
-    var seconds by remember { mutableIntStateOf(10) }
+    var seconds by remember { mutableIntStateOf(duration) }
     var started by remember { mutableStateOf(false) }
     var closed by remember { mutableStateOf(false) }
     fun dismiss() {
@@ -65,7 +65,7 @@ fun Capture(video: Boolean, onClose: () -> Unit, onSaved: (media: String, labels
             withContext(Dispatchers.Main) {
                 if (result == null) Toast.makeText(app, "Couldn’t save. Please try again.", Toast.LENGTH_LONG).show()
                 else {
-                    if (result.labels.isEmpty() && result.text.isBlank())
+                    if (!video && result.labels.isEmpty() && result.text.isBlank())
                         Toast.makeText(app, "Saved. No clear objects or text found.", Toast.LENGTH_SHORT).show()
                     onSaved(result.id, result.labels, result.text)
                 }
@@ -90,10 +90,10 @@ fun Capture(video: Boolean, onClose: () -> Unit, onSaved: (media: String, labels
                     camera.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, movie)
                     val data = newRecording()
                     pending = data
-                    val options = FileDescriptorOutputOptions.Builder(data).apply { setDurationLimitMillis(10_000) }.build()
+                    val options = FileDescriptorOutputOptions.Builder(data).apply { setDurationLimitMillis(duration * 1000L) }.build()
                     // Deliberately silent. Never contend for the wake listener's microphone.
                     recording = movie.output.prepareRecording(context, options).start(main) { event ->
-                        seconds = (10 - event.recordingStats.recordedDurationNanos / 1_000_000_000).toInt().coerceAtLeast(0)
+                        seconds = (duration - event.recordingStats.recordedDurationNanos / 1_000_000_000).toInt().coerceAtLeast(0)
                         when (event) {
                             is VideoRecordEvent.Start -> started = true
                             is VideoRecordEvent.Finalize -> {
@@ -152,7 +152,7 @@ fun Capture(video: Boolean, onClose: () -> Unit, onSaved: (media: String, labels
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedButton(onClick = { dismiss() }) { Text("Cancel") }
-            if (video) Button(onClick = { recording?.stop() }, enabled = started && seconds < 10) { Text("Stop & save") }
+            if (video) Button(onClick = { recording?.stop() }, enabled = started && seconds < duration) { Text("Stop early") }
         }
     }
 }

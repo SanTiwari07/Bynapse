@@ -21,6 +21,7 @@ data class Reply(
     val evidence: List<String> = emptyList(),
     val expanded: Boolean = false,
     val capture: String? = null,
+    val seconds: Int = VideoCommand.DEFAULT,
 )
 
 /** One conversation. Every turn goes through [reply], online or offline, so context is never split in two. */

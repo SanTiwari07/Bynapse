@@ -48,6 +48,19 @@ internal fun phase(s: ScreenState) = when {
 internal fun Home(s: ScreenState, a: ScreenActions, openPacking: () -> Unit, type: () -> Unit) {
     val phase = phase(s)
     var settings by rememberSaveable { mutableStateOf(false) }
+    var record by rememberSaveable { mutableStateOf(false) }
+    if (record) {
+        var seconds by rememberSaveable { mutableIntStateOf(10) }
+        AlertDialog(onDismissRequest = { record = false }, title = { Text("Record a video") },
+            text = { Column {
+                Text("$seconds seconds", style = MaterialTheme.typography.headlineMedium, color = Mint)
+                Slider(seconds.toFloat(), { seconds = kotlin.math.round(it).toInt() },
+                    valueRange = 1f..com.bynapse.core.VideoCommand.MAX.toFloat(), steps = com.bynapse.core.VideoCommand.MAX - 2)
+                Text("Or say “Hey Buddy, record for eight seconds.” Review the silent clip before saving it.")
+            } },
+            dismissButton = { TextButton({ record = false }) { Text("Cancel") } },
+            confirmButton = { Button({ record = false; a.capture("video", seconds) }) { Text("Record ${seconds}s") } })
+    }
     var note by rememberSaveable { mutableStateOf(false) }
     if (note) {
         var draft by rememberSaveable { mutableStateOf("") }
@@ -83,13 +96,13 @@ internal fun Home(s: ScreenState, a: ScreenActions, openPacking: () -> Unit, typ
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((icon, title) in listOf(Mark.Bookmark to "Remember", Mark.Pack to "Packing",
-                    Mark.Camera to "Photo", Mark.Video to "Record 10s")) {
+                    Mark.Camera to "Photo", Mark.Video to "Record")) {
                     Column(Modifier.weight(1f).tile(16.dp).clickable(enabled = s.canAsk, role = Role.Button) {
                         when (icon) {
                             Mark.Pack -> openPacking()
                             Mark.Bookmark -> note = true
-                            Mark.Camera -> a.capture("photo")
-                            else -> a.capture("video")
+                            Mark.Camera -> a.capture("photo", 0)
+                            else -> record = true
                         }
                     }.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Glyph(icon, if (s.canAsk) Cyan else Muted, 21.dp)

@@ -23,7 +23,7 @@ class DemoActivity : ComponentActivity() {
         File(noBackupFilesDir, "demo.enc").delete()
         val buddy = Buddy(applicationContext, "demo.enc")
         val custom = File(getExternalFilesDir(null), "turns.txt")
-        val turns = if (custom.exists()) custom.readLines().filter { it.isNotBlank() } else TURNS
+        val turns = if (intent.getBooleanExtra("personal", false)) PERSONAL else if (custom.exists()) custom.readLines().filter { it.isNotBlank() } else TURNS
         thread {
             val start = SystemClock.elapsedRealtime()
             while (!buddy.ready && SystemClock.elapsedRealtime() - start < 30_000) Thread.sleep(100)
@@ -65,6 +65,13 @@ class DemoActivity : ComponentActivity() {
     private companion object {
         /** About how long a person takes to hear the reply and ask the next thing. */
         const val LISTENING_MS = 2_500L
+        val PERSONAL = listOf(
+            "Remember my phone is under the table.",
+            "Remember I need to pack my laptop, charger, wallet, phone and keys.",
+            "Laptop charger wallet aur keys pack kar liye.",
+            "!offline", "What is left to pack?", "Charger wapas nikaal liya.",
+            "How do you know?", "What is left to pack?", "!online", "Where is my mobile?",
+        )
         val TURNS = listOf(
             "Hi Buddy, my name is Rohan",
             "My meeting with Priya is at 4 PM in Indiranagar",

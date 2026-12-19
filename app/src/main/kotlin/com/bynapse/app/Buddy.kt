@@ -17,6 +17,8 @@ import com.bynapse.core.CostMeter
 import com.bynapse.core.EgressGuard
 import com.bynapse.core.Fact
 import com.bynapse.core.Event
+import com.bynapse.core.VideoCommand
+import com.bynapse.core.SceneText
 import com.bynapse.core.Change
 import com.bynapse.core.Personal
 import com.bynapse.core.visualSummary
@@ -51,6 +53,8 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         private set
 
     var events by mutableStateOf(emptyList<Event>())
+        private set
+    var review by mutableStateOf<Event?>(null)
         private set
     private var canWrite = true
     private val worker = Executors.newSingleThreadExecutor()
@@ -97,6 +101,12 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         worker.execute {
             runCatching { file.read()?.let(memory::load) }
                 .onFailure { canWrite = false; status = "Saved memory could not be opened" }
+            if (canWrite && memoryName == "memory.enc") {
+                // After process death, discard any unconfirmed encrypted recordings.
+                val saved = memory.events().map { it.media }.toSet()
+                context.noBackupFilesDir.listFiles()?.filter { it.extension == "media" && it.nameWithoutExtension !in saved }
+                    ?.forEach { deleteMedia(context, it.nameWithoutExtension) }
+            }
             guard.restore(memory.privateFacts())
             refresh()
             runCatching {
@@ -156,7 +166,13 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             askedAt = askedAtMs
             firstSoundAt = 0
             mouth.onFirstSound = ::firstSound
-            val reply = runCatching { assistant.reply(text, source, ::speak) }
+            val reply = runCatching {
+                val choice = if (review != null) VideoCommand.decision(text) else null
+                if (choice != null) {
+                    guard.inspect(text)
+                    resolveReview(choice).also { speak(it.text) }
+                } else assistant.reply(text, source, ::speak)
+            }
                 .getOrElse { Reply("Sorry, something went wrong on the phone.", Route.CHAT, false, note = it.javaClass.simpleName) }
             finish(waiting, reply, mine, onDone)
         }
@@ -271,11 +287,52 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     fun saveMedia(kind: String, at: Long, media: String, labels: List<String>, ocr: String) = worker.execute {
+        if (kind == "video") {
+            review?.let { deleteMedia(context, it.media) }
+            val clip = Event(media, at, "Video", "Video memory", kind, labels = labels,
+                ocr = ocr, media = media, isPrivate = SceneText(ocr).looksPrivate)
+            review = clip
+            if (!busy && !speaking) {
+                val details = when {
+                    clip.isPrivate -> "Private text detected."
+                    labels.isEmpty() -> "No clear objects detected."
+                    else -> "I recognised ${labels.joinToString()}."
+                }
+                mouth.say("$details Do you want to keep this video?")
+            }
+            return@execute
+        }
         val source = kind.replaceFirstChar { it.uppercase() }
         val event = memory.record(source, "$source memory", kind, labels = labels, ocr = ocr, media = media, at = at)
         assistant.focus(event)
         if (persist()) lines += Line("Remember $kind", Reply(event.visualSummary(), Route.RECALL,
             false, evidence = listOf(event.id)), null)
+    }
+
+    fun decide(keep: Boolean) {
+        hush()
+        worker.execute {
+            if (review != null) lines += Line(if (keep) "Keep video" else "Discard video", resolveReview(keep), null)
+        }
+    }
+
+    private fun resolveReview(keep: Boolean): Reply {
+        val clip = review ?: return Reply("No video to review.", Route.RECALL, false)
+        review = null
+        if (!keep) {
+            deleteMedia(context, clip.media)
+            return Reply("Video discarded.", Route.RECALL, false)
+        }
+        val event = memory.record("Video", clip.text, "video", labels = clip.labels,
+            ocr = clip.ocr, media = clip.media, at = clip.at)
+        if (!persist()) {
+            memory.erase(setOf(event.id))
+            refresh()
+            review = clip
+            return Reply("I couldn't save the video. Please try again.", Route.RECALL, false)
+        }
+        assistant.focus(event)
+        return Reply("Video saved. " + event.visualSummary(), Route.RECALL, false, evidence = listOf(event.id))
     }
 
     /** Tap to interrupt. */

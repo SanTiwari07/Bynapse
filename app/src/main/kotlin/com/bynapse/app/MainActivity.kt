@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
     private var languages by mutableStateOf(emptyMap<String, String>())
     private var looking by mutableStateOf(false)
     private var cameraMode by mutableStateOf("sign")
+    private var duration by mutableIntStateOf(10)
     private var captureAt = 0L
     private var scanText by mutableStateOf<String?>(null)
     private var lookLanguage = Language.ENGLISH
@@ -77,9 +78,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ask(buddy: Buddy, text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), source: String = "Typed") =
-        buddy.ask(text, askedAtMs, source) { line -> if (line.reply?.route == Route.READ_SCENE) runOnUiThread { openCamera(Language.of(text), line.reply.capture ?: "sign") } }
+        buddy.ask(text, askedAtMs, source) { line -> if (line.reply?.route == Route.READ_SCENE) runOnUiThread { openCamera(Language.of(text), line.reply.capture ?: "sign", line.reply.seconds) } }
 
-    private fun openCamera(language: Language, mode: String = "sign") {
+    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10) {
+        if (mode == "video" && buddy?.review != null) {
+            android.widget.Toast.makeText(this, "Keep or discard the current video first.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        duration = seconds
         if (listening) { ears.cancel(); listening = false }
         heyBuddy.stop()
         cameraMode = mode
@@ -160,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 handsFree = handsFree, handsFreeAvailable = wakeReady, languages = languages,
                 voices = buddy.offlineVoices().mapValues { it.value.size },
                 lines = buddy.lines.toList(), spentInr = buddy.spentInr, cloudLog = buddy.cloudLog,
-                events = buddy.events, cameraMode = mode, scanText = scanText,
+                events = buddy.events, duration = duration, review = buddy.review, cameraMode = mode, scanText = scanText,
                 facts = buddy.facts, looking = looking, reading = reading,
             ),
             ScreenActions(
@@ -182,7 +188,8 @@ class MainActivity : ComponentActivity() {
                 dismissScan = { scanText = null },
                 change = { changes, source -> buddy.change(changes, source, if (source == "OCR") scanText else null) },
                 editEvent = buddy::editEvent, deleteEvents = buddy::deleteEvents,
-                capture = { openCamera(Language.ENGLISH, it) },
+                capture = { kind, seconds -> openCamera(Language.ENGLISH, kind, seconds) },
+                decide = buddy::decide,
                 saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text) },
                 forget = { buddy.forget(it) },
                 camera = { openCamera(if (hindi) Language.HINDI else Language.ENGLISH) },
