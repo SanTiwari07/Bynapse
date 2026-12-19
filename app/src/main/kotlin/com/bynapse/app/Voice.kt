@@ -203,7 +203,8 @@ class Mouth(context: Context, private val onSpeaking: (Boolean) -> Unit) {
 
     private companion object {
         const val GOOGLE_TTS = "com.google.android.tts"
-        val PREFERRED = emptyMap<String, String>()
+        /** One male speaker in both languages, because Buddy says "rakhunga". Measured pitch: 128 and 137 Hz. */
+        val PREFERRED = mapOf("hi-IN" to "hi-in-x-hid-local", "en-IN" to "en-in-x-end-local")
     }
 }
 

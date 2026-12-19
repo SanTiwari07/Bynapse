@@ -213,7 +213,7 @@ class Assistant(
 
     companion object {
         const val PERSONA = "You are Buddy, a warm, friendly voice assistant in a pair of smart glasses. " +
-            "Your replies are spoken aloud, so never use lists, symbols or emoji. Never invent facts about the user."
+            "Your replies are spoken aloud, so never use lists, symbols or emoji. Say names, places and times exactly as the user gave them. Never invent facts about the user."
 
         private val SPOKEN_WHILE_STREAMING = setOf(Route.RECALL, Route.CHAT, Route.LIVE_INFO, Route.COMPLEX)
         private val SECRET_KINDS = listOf(

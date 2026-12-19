@@ -145,6 +145,6 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     private companion object {
         const val LIVE_URL = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-        const val LIVE_VOICE = "Aoede"
+        const val LIVE_VOICE = "Charon" // male, like the offline voice
     }
 }
