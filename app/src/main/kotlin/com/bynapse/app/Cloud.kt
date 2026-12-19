@@ -10,6 +10,7 @@ import com.bynapse.core.GeminiLive
 import com.bynapse.core.GeminiText
 import com.bynapse.core.NotSentException
 import com.bynapse.core.Rates
+import com.bynapse.core.RefusedException
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -44,10 +45,23 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
             put(CloudKind.LIVE, CloudTransport(::live))
             put(CloudKind.TEXT, CloudTransport(::text))
         }
-        if (BuildConfig.BRAVE_API_KEY.isNotEmpty()) put(CloudKind.SEARCH, CloudTransport(::brave))
-        else if (BuildConfig.SERPER_API_KEY.isNotEmpty()) put(CloudKind.SEARCH, CloudTransport(::serper))
+        val free = FreeSources { call(Request.Builder().url(it).build()) }
+        put(CloudKind.SEARCH, CloudTransport { request ->
+            when {
+                free.isWeather(request) -> free.weather(request)
+                BuildConfig.BRAVE_API_KEY.isNotEmpty() -> brave(request)
+                BuildConfig.SERPER_API_KEY.isNotEmpty() -> serper(request)
+                BuildConfig.ZENSERP_API_KEY.isNotEmpty() -> zenserp(request)
+                else -> free.news(request)
+            }
+        })
     }
-    val searchInr = Rates.searchInr(if (BuildConfig.BRAVE_API_KEY.isNotEmpty()) Rates.BRAVE_PER_QUERY else Rates.SERPER_PER_QUERY)
+    val searchInr = Rates.searchInr(when {
+        BuildConfig.BRAVE_API_KEY.isNotEmpty() -> Rates.BRAVE_PER_QUERY
+        BuildConfig.SERPER_API_KEY.isNotEmpty() -> Rates.SERPER_PER_QUERY
+        BuildConfig.ZENSERP_API_KEY.isNotEmpty() -> Rates.ZENSERP_PER_QUERY
+        else -> 0.0
+    })
 
     /** Stops the sound and the wait, so the next question is not held up. */
     fun hush() {
@@ -66,6 +80,13 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
             .addQueryParameter("q", request.text.value).addQueryParameter("country", "IN").addQueryParameter("count", "4").build()
         val json = call(Request.Builder().url(url).header("X-Subscription-Token", BuildConfig.BRAVE_API_KEY).build())
         return results(JSONObject(json).optJSONObject("web")?.optJSONArray("results"), "description", "Brave Search")
+    }
+
+    private fun zenserp(request: CloudRequest): CloudReply {
+        val url = "https://app.zenserp.com/api/v2/search".toHttpUrl().newBuilder()
+            .addQueryParameter("q", request.text.value).addQueryParameter("gl", "in").addQueryParameter("num", "5").build()
+        val json = call(Request.Builder().url(url).header("apikey", BuildConfig.ZENSERP_API_KEY).build())
+        return results(JSONObject(json).optJSONArray("organic"), "description", "Zenserp")
     }
 
     private fun serper(request: CloudRequest): CloudReply {
@@ -157,6 +178,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     private fun call(request: Request): String = try {
         http.newCall(request).execute().use { response ->
+            if (response.code in 400..499) throw RefusedException("HTTP ${response.code}")
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             response.body!!.string()
         }

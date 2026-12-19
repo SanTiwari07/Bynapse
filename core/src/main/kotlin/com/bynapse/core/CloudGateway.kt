@@ -25,6 +25,9 @@ class CloudReply(val text: String, val costInr: Double?, val modelVersion: Strin
 /** Thrown by a transport only when it is certain that no bytes left the phone. */
 class NotSentException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** The service answered with an error before doing any work, so nothing is billed. The words did leave the phone. */
+class RefusedException(message: String) : Exception(message)
+
 /** The network went away while the cloud voice was talking. [heard] is what the user has heard of the answer. */
 class CutOffException(val heard: String) : Exception("cut off")
 
@@ -83,6 +86,10 @@ class CloudGateway(
         } catch (e: NotSentException) {
             hold.release()
             CloudResult.StayLocal("offline")
+        } catch (e: RefusedException) {
+            hold.release()
+            record(0.0, "none", "refused: ${e.message}")
+            CloudResult.StayLocal("the service refused the call")
         } catch (e: CutOffException) {
             hold.keepEstimate()
             record(worstCaseInr, Rates.LIVE_MODEL, "network lost, phone finished it")

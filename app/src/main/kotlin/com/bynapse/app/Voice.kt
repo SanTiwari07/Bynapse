@@ -164,7 +164,7 @@ class Mouth(context: Context, private val onSpeaking: (Boolean) -> Unit) {
 
     private fun started() {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String) { if (id != "warm-up") { onFirstSound?.invoke(); onFirstSound = null } }
+            override fun onStart(id: String) { if (id.startsWith("s")) { onFirstSound?.invoke(); onFirstSound = null } }
             override fun onDone(id: String) = finished(id)
             override fun onStop(id: String, interrupted: Boolean) = finished(id)
             @Deprecated("Deprecated in Java") override fun onError(id: String) = finished(id)
@@ -185,11 +185,12 @@ class Mouth(context: Context, private val onSpeaking: (Boolean) -> Unit) {
     fun offlineVoices(): Map<String, List<String>> =
         if (!ready) emptyMap() else voices.filter { it.locale.country == "IN" }.groupBy({ it.locale.toLanguageTag() }, { it.name })
 
-    fun say(sentence: String) {
+    /** [aside] is for "Let me check": it does not count as the first word of the reply. */
+    fun say(sentence: String, aside: Boolean = false) {
         if (!ready || sentence.isBlank()) return
         val hindi = sentence.any { it in 'ऀ'..'ॿ' }
         engine.voice = voiceFor(if (hindi) "hi-IN" else "en-IN") ?: return
-        val id = synchronized(queued) { "s${count++}".also { queued += it } }
+        val id = synchronized(queued) { "${if (aside) "aside" else "s"}${count++}".also { queued += it } }
         onSpeaking(true)
         if (engine.speak(sentence, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finished(id)
     }

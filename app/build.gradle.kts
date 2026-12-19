@@ -20,7 +20,7 @@ android {
         versionCode = 1
         versionName = "1.0"
         ndk { abiFilters += "arm64-v8a" }
-        listOf("GEMINI_API_KEY", "BRAVE_API_KEY", "SERPER_API_KEY").forEach { buildConfigField("String", it, key(it)) }
+        listOf("GEMINI_API_KEY", "BRAVE_API_KEY", "SERPER_API_KEY", "ZENSERP_API_KEY").forEach { buildConfigField("String", it, key(it)) }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

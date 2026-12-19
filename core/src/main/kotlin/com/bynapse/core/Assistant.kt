@@ -29,6 +29,8 @@ class Assistant(
     private val isOnline: () -> Boolean,
     /** True once the user has interrupted this turn: stop talking and spend nothing more. */
     private val interrupted: () -> Boolean = { false },
+    /** Says something while the user waits. It is not part of the answer. */
+    private val aside: (String) -> Unit = {},
 ) {
     private val turns = ArrayDeque<Turn>()
 
@@ -181,6 +183,7 @@ class Assistant(
 
         var web: CloudResult.Answer? = null
         if (needsWeb) {
+            aside(say(language, Line.CHECKING))
             // The search engine gets the question only, not what we know about the user.
             val found = gateway.send(CloudKind.SEARCH, verdict.copy(context = emptyList()), gateway.searchInr)
             web = found as? CloudResult.Answer
@@ -236,6 +239,7 @@ class Assistant(
         MORE("And %d more in your history", "और %d बातें आपकी हिस्ट्री में हैं", "Aur %d baatein aapki history mein hain"),
         HIDDEN("Plus %d private, which I won't read out", "और %d निजी, जो मैं ज़ोर से नहीं पढ़ूँगा", "Aur %d private, jo main zor se nahi padhunga"),
         OFFLINE("I need the internet for that, and I can't reach it right now.", "इसके लिए इंटरनेट चाहिए, जो अभी नहीं मिल रहा।", "Iske liye internet chahiye, jo abhi nahi mil raha."),
+        CHECKING("Let me check.", "देखता हूँ।", "Ek second, dekhta hoon."),
         LATER("No internet right now. I'll tell you as soon as we're back.", "अभी इंटरनेट नहीं है। आते ही मैं बता दूँगा।", "Abhi internet nahi hai. Aate hi main bata dunga."),
         BACK_ONLINE("We're back online. About your question.", "इंटरनेट आ गया। आपके सवाल का जवाब।", "Internet aa gaya. Aapke sawaal ka jawaab."),
         LOOKING("Let me look.", "देखता हूँ।", "Dekhta hoon."),

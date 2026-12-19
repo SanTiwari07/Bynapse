@@ -19,6 +19,8 @@ object Rates {
 
     const val SERPER_PER_QUERY = 0.001
     const val BRAVE_PER_QUERY = 0.005
+    /** The $49.99 plan for 25,000 searches. */
+    const val ZENSERP_PER_QUERY = 0.002
 
     fun textInr(inputTokens: Int, outputTokens: Int) =
         (inputTokens * TEXT_IN_PER_M + outputTokens * TEXT_OUT_PER_M) / 1_000_000 * INR_PER_USD

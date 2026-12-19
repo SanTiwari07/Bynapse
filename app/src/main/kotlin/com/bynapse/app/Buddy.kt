@@ -104,7 +104,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     fun startChat() {
         meter = CostMeter()
         gateway = CloudGateway(guard, meter, cloud.transports, cloud.searchInr)
-        assistant = Assistant(memory, guard, gateway, phoneModel, ::isOnline) { hushed }
+        assistant = Assistant(memory, guard, gateway, phoneModel, ::isOnline, { hushed }, { if (!hushed) mouth.say(it, aside = true) })
         lines.clear()
         spentInr = 0.0
         cloudLog = emptyList()
