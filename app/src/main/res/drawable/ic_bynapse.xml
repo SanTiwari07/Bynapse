@@ -1,0 +1,11 @@
+<!-- Vector copy of logo/Icon.svg on the brand background. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="384" android:viewportHeight="384">
+    <path android:fillColor="#0B1324" android:pathData="M0,0h384v384h-384z" />
+    <group android:translateX="64" android:translateY="64">
+        <path android:fillColor="#BCE5F5" android:fillType="evenOdd" android:pathData="M51 47 86 25H155L203 62V103L164 125H95L51 113V47ZM91 59V100H144L167 86V77L143 59H91Z" />
+        <path android:fillColor="#BCE5F5" android:fillType="evenOdd" android:pathData="M51 133 95 145H150L168 136L209 156V194L157 231H86L51 209V133ZM91 163V196H145L173 177V172L145 163H91Z" />
+        <path android:fillColor="#81B5D1" android:pathData="M51 47 86 25V123L51 113ZM51 133 86 143V231L51 209Z" />
+        <path android:fillColor="#39D8FF" android:pathData="M123.5,135a7.5,7.5 0 1,0 15,0a7.5,7.5 0 1,0 -15,0" />
+    </group>
+</vector>

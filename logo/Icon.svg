@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">Bynapse synaptic monogram</title>
+  <path fill="#BCE5F5" fill-rule="evenodd" d="M51 47 86 25H155L203 62V103L164 125H95L51 113V47ZM91 59V100H144L167 86V77L143 59H91Z"/>
+  <path fill="#BCE5F5" fill-rule="evenodd" d="M51 133 95 145H150L168 136L209 156V194L157 231H86L51 209V133ZM91 163V196H145L173 177V172L145 163H91Z"/>
+  <path fill="#81B5D1" d="M51 47 86 25V123L51 113ZM51 133 86 143V231L51 209Z"/>
+  <circle fill="#39D8FF" cx="131" cy="135" r="7.5"/>
+</svg>

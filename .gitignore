@@ -1,0 +1,66 @@
+# === Vision Hack Rule 09: no API keys, no Lenskart data in the repo ===
+# Patterns are anchored or exact on purpose: broad ones such as `data/` or
+# `*secret*` silently hid Kotlin source files.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+secrets.properties
+client_secret*.json
+credentials.json
+service-account*.json
+google-services.json
+/vision-hack/
+
+# Lenskart confidential and practice datasets, private planning notes
+/Research Work/
+/data/
+/datasets/
+/sample_data/
+/hidden_data/
+odin_*
+*.csv
+*.tsv
+*.parquet
+*.zip
+
+# Local AI model weights
+*.gguf
+*.ggml
+*.onnx
+*.safetensors
+*.tflite
+*.task
+*.litertlm
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Android / Gradle
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+*.aab
+*.hprof
+*.log
+
+# Captures
+*.mp4
+*.mov
+*.wav
+*.mp3
+*.m4a
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
