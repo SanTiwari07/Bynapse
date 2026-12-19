@@ -78,6 +78,8 @@ object Router {
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
 
+    fun corrects(text: String) = SpokenDigits.tokens(text).any { it in CORRECTION }
+
     fun route(text: String): Route {
         val said = SpokenDigits.tokens(text)
         val padded = said.joinToString(" ", " ", " ")

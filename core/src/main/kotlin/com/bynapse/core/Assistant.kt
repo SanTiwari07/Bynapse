@@ -33,6 +33,7 @@ class Assistant(
     private val aside: (String) -> Unit = {},
 ) {
     private val turns = ArrayDeque<Turn>()
+    private var alreadySpoken = false
 
     private class Waiting(val user: String, val verdict: Verdict.Allow)
 
@@ -47,8 +48,12 @@ class Assistant(
         val route = Router.route(user)
         // Seen by the guard on every turn, so it knows when a secret was mentioned recently.
         val verdict = guard.inspect(user, context())
+        alreadySpoken = false
         val reply = when (route) {
-            Route.SAVE_PRIVATE -> savePrivate(user, language)
+            Route.SAVE_PRIVATE -> savePrivate(user, language).let { saved ->
+                // "My PIN is 4829, find lunch nearby": keep the PIN here and still answer the rest.
+                if (verdict is Verdict.Allow && verdict.dropped) answerRest(verdict, language, saved, speak) else saved
+            }
             Route.SHOW_PRIVATE -> showPrivate(user, language)
             Route.HISTORY -> history(user, language)
             Route.READ_SCENE -> Reply(say(language, Line.LOOKING), route, false)
@@ -62,7 +67,7 @@ class Assistant(
                 if (verdict.holdsSecret) savePrivate(user, language)
                 else onPhone(user, language, route, speak)
         }
-        if (reply.route !in SPOKEN_WHILE_STREAMING) speak(reply.text)
+        if (reply.route !in SPOKEN_WHILE_STREAMING && !alreadySpoken) speak(reply.text)
         // Private turns are left out of the history that later turns, and the cloud, can see.
         if (reply.route != Route.SHOW_PRIVATE && !verdict.holdsSecret) {
             turns += Turn(user, reply.text)
@@ -87,6 +92,16 @@ class Assistant(
         }
         speak(reply.text)
         return reply
+    }
+
+    private fun answerRest(verdict: Verdict.Allow, language: Language, saved: Reply, speak: (String) -> Unit): Reply {
+        speak(saved.text)
+        alreadySpoken = true
+        val rest = verdict.text.value
+        val route = Router.route(rest)
+        val answer = if (route == Route.LIVE_INFO || route == Route.COMPLEX) cloud(rest, language, route, verdict, speak)
+        else onPhone(rest, language, Route.CHAT, speak)
+        return answer.copy(text = "${saved.text} ${answer.text}", note = "Private part stayed on this phone")
     }
 
     private fun savePrivate(user: String, language: Language): Reply {
@@ -204,12 +219,29 @@ class Assistant(
         return onPhone(user, language, Route.CHAT, speak, web?.text).copy(route = route, note = "Answered on the phone")
     }
 
+    /**
+     * "Meeting at 4" and later "make it 5": the old time is taken out, so no model can read it back.
+     * Maps the old sentence to what is true now.
+     */
+    private fun withCorrections(): Map<String, String> {
+        val facts = memory.publicFacts().takeLast(20).map { it.text }
+        fun subjects(text: String) = SpokenDigits.tokens(text).map { SAME[it] ?: it }.filter { it in SUBJECTS }.toSet()
+        val result = mutableMapOf<String, String>()
+        facts.forEachIndexed { i, fact ->
+            val change = facts.drop(i + 1).lastOrNull { Router.corrects(it) && (subjects(it) intersect subjects(fact)).isNotEmpty() } ?: return@forEachIndexed
+            val kept = if (CLOCK.containsMatchIn(change)) fact.replace(CLOCK, "(time changed)") else fact
+            result[fact] = "$kept. Changed later: $change"
+        }
+        return result
+    }
+
     /** What the on-phone model knows before it hears the next question. Never includes private facts. */
     private fun briefing(): String = buildString {
         append(PERSONA).append(" Answer every part of the question in one or two short sentences.")
-        val known = memory.publicFacts().takeLast(20).joinToString("\n") { "- ${it.text}" }
+        val current = withCorrections()
+        val known = memory.publicFacts().takeLast(20).joinToString("\n") { "- ${current[it.text] ?: it.text}" }
         if (known.isNotEmpty()) append("\n\nFacts the user told you, oldest first. A later fact replaces an earlier one.\n$known")
-        val recent = turns.takeLast(3).joinToString("\n") { "They said: ${it.user}\nYou said: ${it.buddy}" }
+        val recent = turns.takeLast(3).joinToString("\n") { "They said: ${current[it.user] ?: it.user}\nYou said: ${it.buddy}" }
         if (recent.isNotEmpty()) append("\n\nThe conversation so far:\n$recent")
     }
 
@@ -217,9 +249,9 @@ class Assistant(
     @Synchronized
     fun prepareForNextTurn() = phone.prepare(briefing())
 
-    private fun context(): List<String> =
-        memory.publicFacts().takeLast(8).filter { fact -> turns.takeLast(3).none { it.user == fact.text } }.map { "The user said: ${it.text}" } +
-            turns.takeLast(3).flatMap { listOf("User: ${it.user}", "Buddy: ${it.buddy}") }
+    private fun context(current: Map<String, String> = withCorrections()): List<String> =
+        memory.publicFacts().takeLast(8).filter { fact -> turns.takeLast(3).none { it.user == fact.text } }.map { "The user said: ${current[it.text] ?: it.text}" } +
+            turns.takeLast(3).flatMap { listOf("User: ${current[it.user] ?: it.user}", "Buddy: ${it.buddy}") }
 
     private fun carriesNumber(text: String) = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
     private fun numbersIn(text: String) = SpokenDigits.runs(text).filter { it.strong }.map { it.digits }.toSet()
@@ -258,6 +290,10 @@ class Assistant(
     companion object {
         const val PERSONA = "You are Buddy, a warm, friendly voice assistant in a pair of smart glasses. " +
             "Your replies are spoken aloud, so never use lists, symbols or emoji. Say names, places and times exactly as the user gave them. Never invent facts about the user."
+
+        private val SUBJECTS = setOf("meeting", "flight", "train", "appointment", "birthday", "dinner", "lunch", "party", "call", "class", "interview", "bus", "exam")
+        private val SAME = mapOf("मीटिंग" to "meeting", "फ्लाइट" to "flight", "ट्रेन" to "train", "बर्थडे" to "birthday", "क्लास" to "class", "डिनर" to "dinner")
+        private val CLOCK = Regex("""(?<!\d)\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock|baje|बजे)""", RegexOption.IGNORE_CASE)
 
         private val SPOKEN_WHILE_STREAMING = setOf(Route.RECALL, Route.CHAT, Route.LIVE_INFO, Route.COMPLEX)
         private val SECRET_KINDS = listOf(
