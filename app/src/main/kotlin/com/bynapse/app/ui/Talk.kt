@@ -25,18 +25,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
+import java.util.Locale
 import kotlin.math.sin
+import androidx.compose.ui.platform.LocalDensity
 
 internal enum class Phase(val title: String, val hint: String) {
-    Loading("Loading Buddy", ""), Idle("Tap to talk", ""),
+    Unavailable("Model unavailable", ""), Loading("Loading Buddy", ""), Idle("Tap to talk", ""),
     Listening("Listening", "Tap to finish"), Thinking("Thinking", "Tap to interrupt"),
     Speaking("Speaking", "Tap to interrupt")
 }
 
-
-
 internal fun phase(s: ScreenState) = when {
-    !s.ready -> Phase.Loading
+    !s.ready && s.status.startsWith("Loading") -> Phase.Loading
+    !s.ready -> Phase.Unavailable
     s.listening -> Phase.Listening
     s.speaking -> Phase.Speaking
     s.busy -> Phase.Thinking
@@ -49,7 +50,10 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
     var settings by rememberSaveable { mutableStateOf(false) }
     if (settings) SpeechSettings(s, a) { settings = false }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val diameter = (maxHeight - 390.dp).coerceIn(144.dp, 225.dp)
+        val extraText = (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
+        val reserve = if (phase == Phase.Idle && s.heard.isEmpty()) 0.dp else 60.dp
+        val diameter = (maxHeight - 390.dp - reserve - 75.dp * extraText +
+            (if (s.handsFreeAvailable) 0.dp else 48.dp)).coerceIn(128.dp, 225.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
             Text(if (s.hindi) "नमस्ते!" else "Hi there!", Modifier.align(Alignment.Start),
@@ -58,7 +62,10 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
                 Lens(phase, diameter, a.talk)
                 Text(phase.title, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium)
-                val hint = if (!s.ready || phase == Phase.Idle && s.status != "Ready") s.status else phase.hint
+                val hint = when {
+                    phase == Phase.Unavailable || phase == Phase.Idle && s.status != "Ready" -> s.status
+                    else -> phase.hint
+                }
                 if (hint.isNotBlank()) Text(hint, color = Muted, textAlign = TextAlign.Center)
                 if (s.heard.isNotBlank()) Transcript(s)
             }
@@ -82,7 +89,7 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
                 if (s.handsFreeAvailable) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("“Hey Buddy”", Modifier.weight(1f))
-                        Switch(s.handsFree, a.setHandsFree)
+                        Switch(s.handsFree, a.setHandsFree, Modifier.semantics { contentDescription = "Hey Buddy" })
                     }
                     HorizontalDivider()
                 }
@@ -111,8 +118,13 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
 @Composable
 internal fun Chat(s: ScreenState, a: ScreenActions, typing: Boolean, type: (Boolean) -> Unit) {
     Column(Modifier.fillMaxSize()) {
-        if (!typing) Text("Bynapse", Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        if (!typing) {
+            Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Bynapse", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold)
+                Text("₹%.2f / ₹1.00".format(Locale.US, s.spentInr), color = Steel, fontSize = 15.sp)
+            }
+        }
         Conversation(s, Modifier.weight(1f).fillMaxWidth())
         val phase = phase(s)
         if (phase != Phase.Idle && !typing) {
@@ -144,7 +156,7 @@ private fun Lens(phase: Phase, diameter: Dp, talk: () -> Unit) {
     } else null
     val heights = floatArrayOf(.10f, .26f, .48f, .32f, .67f, .44f, .20f, .36f, .12f)
     Canvas(Modifier.size(diameter).clip(CircleShape)
-        .clickable(enabled = phase != Phase.Loading, role = Role.Button, onClick = talk)
+        .clickable(enabled = phase != Phase.Loading && phase != Phase.Unavailable, role = Role.Button, onClick = talk)
         .semantics { contentDescription = phase.title + ". " + phase.hint }) {
         val t = motion?.value ?: 0f
         val r = size.minDimension / 2
@@ -161,7 +173,7 @@ private fun Lens(phase: Phase, diameter: Dp, talk: () -> Unit) {
             }
             drawCircle(Cyan.copy(.18f + pulse * .25f), r * (.77f + pulse * .045f), style = Stroke(1.dp.toPx()))
         }
-        drawCircle(Brush.linearGradient(if (active) listOf(Ice, Cyan) else listOf(Color(0xFF6866B4), Navy, Color(0xFF26504C))),
+        drawCircle(Brush.linearGradient(if (active) listOf(Ice, if (phase == Phase.Speaking) Mint else Cyan) else listOf(Color(0xFF6866B4), Navy, Color(0xFF26504C))),
             radius = r * lens)
         drawCircle(if (spinning) Steel else Cyan, r * lens, style = Stroke(1.6.dp.toPx()))
         if (spinning) {
@@ -210,13 +222,6 @@ private fun SpeechSettings(s: ScreenState, a: ScreenActions, close: () -> Unit) 
                             Text("Offline speech: ${s.languages[tag] ?: "checking"}")
                             Text("Offline voices: ${s.voices[tag] ?: 0}")
                         }
-                    }
-                }
-                if (s.handsFreeAvailable) {
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Hey Buddy", Modifier.weight(1f))
-                        Switch(s.handsFree, a.setHandsFree)
                     }
                 }
             }

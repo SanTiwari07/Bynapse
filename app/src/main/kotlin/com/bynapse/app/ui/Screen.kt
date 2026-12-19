@@ -19,6 +19,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import com.bynapse.app.Line
 import com.bynapse.app.R
@@ -132,7 +133,7 @@ fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
                     Camera(state, actions)
                     return@Column
                 }
-                if (!typing) Header(state) { actions.newChat(); page = Page.Home }
+                if (!typing) Header(state, page) { actions.newChat(); page = Page.Home }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (page) {
                         Page.Home -> Home(state, actions) { page = Page.Chat; typing = true }
@@ -164,7 +165,7 @@ private fun Navigation(page: Page, select: (Page) -> Unit, ready: Boolean, talk:
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Glyph(item.mark, tint, 22.dp)
                     Text(item.title, color = tint, fontSize = 11.sp, lineHeight = 15.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Medium)
+                        textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -175,18 +176,28 @@ private fun Navigation(page: Page, select: (Page) -> Unit, ready: Boolean, talk:
 }
 
 @Composable
-private fun Header(state: ScreenState, newChat: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp),
+private fun Header(state: ScreenState, page: Page, newChat: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).wrapContentWidth(Alignment.Start).tile(28.dp).padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).background(if (state.online) Mint else Color(0xFFFFC888), CircleShape))
             val connection = if (state.online) "Online" else "Offline"
-            Text("$connection  ·  " + if (state.ready) "Model ready" else "Model unavailable",
+            val model = when {
+                state.ready -> "Model ready"
+                phase(state) == Phase.Loading -> "Model loading"
+                else -> "Model unavailable"
+            }
+            Text("$connection  ·  $model",
                 Modifier.padding(start = 7.dp), color = Ice, fontSize = 13.sp, lineHeight = 18.sp)
         }
 
-        Tool(Mark.Plus, "New chat", state.canAsk && (state.lines.isNotEmpty() || state.cloudLog.isNotEmpty()), newChat)
+        if (state.lines.isNotEmpty() || state.cloudLog.isNotEmpty()) {
+            Tool(Mark.Plus, "New chat", state.canAsk, newChat)
+        } else if (page == Page.Home) {
+            Text("Bynapse", Modifier.padding(end = 10.dp),
+                color = Ice, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -197,8 +208,8 @@ internal fun Meter(state: ScreenState) {
     Column(Modifier.fillMaxWidth().tile().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("This chat", Modifier.weight(1f), fontWeight = FontWeight.Medium)
-            Text("$local of $done on phone", Modifier.weight(1.4f), color = Mint, fontSize = 14.sp,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End)
+            Text(if (done == 0) "0 turns on phone" else "$local of $done on phone", Modifier.weight(1.4f), color = Mint, fontSize = 14.sp,
+                textAlign = TextAlign.End)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("₹%.2f".format(Locale.US, state.spentInr), fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
@@ -213,7 +224,7 @@ internal fun Meter(state: ScreenState) {
 @Composable
 private fun ColumnScope.Camera(state: ScreenState, actions: ScreenActions) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Read text", Modifier.weight(1f).padding(start = 20.dp), style = MaterialTheme.typography.titleLarge)
+        Text("Read a sign", Modifier.weight(1f).padding(start = 20.dp), style = MaterialTheme.typography.titleLarge)
         Tool(Mark.Close, "Close camera", click = actions.closeCamera)
     }
     DisposableEffect(Unit) { onDispose(actions.releasePreview) }

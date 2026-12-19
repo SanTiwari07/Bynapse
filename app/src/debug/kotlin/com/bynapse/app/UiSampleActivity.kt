@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.Density
 import com.bynapse.app.ui.*
 import com.bynapse.core.*
 
-/** Launch with --es sample idle|loading|listening|thinking|speaking|chat|private|hindi|empty|camera|reading and --ef scale 1.3. */
+/** Launch with --es sample idle|manual|loading|listening|thinking|speaking|chat|private|hindi|empty|camera|reading and --ef scale 1.3. */
 class UiSampleActivity : ComponentActivity() {
     private var looking by mutableStateOf(false)
     private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { looking = it }
@@ -44,7 +44,7 @@ class UiSampleActivity : ComponentActivity() {
             reading = sample == "reading", ready = sample != "loading", status = if (sample == "loading") "Loading the on-phone model…" else "Ready",
             online = sample !in listOf("listening", "hindi", "private"), busy = sample == "thinking",
             speaking = sample == "speaking", listening = sample == "listening", hindi = sample == "hindi",
-            heard = if (sample == "listening") "Meri car kahan hai" else "", handsFreeAvailable = true,
+            heard = if (sample == "listening") "Meri car kahan hai" else "", handsFreeAvailable = sample != "manual",
             languages = mapOf("en-IN" to "ready", "hi-IN" to "ready"), voices = mapOf("en-IN" to 2, "hi-IN" to 1),
             lines = lines, spentInr = if (lines.isEmpty()) 0.0 else .078,
             cloudLog = if (lines.isEmpty()) emptyList() else listOf(
