@@ -30,7 +30,7 @@ class EvalActivity : ComponentActivity() {
                 require(cases.isNotEmpty()) { "No cases" }
                 val deadline = SystemClock.elapsedRealtime() + 90_000
                 while (!buddy.ready && SystemClock.elapsedRealtime() < deadline) {
-                    check(buddy.status.startsWith("Loading")) { buddy.status }
+                    check(buddy.status.startsWith("Loading") || buddy.ready) { buddy.status }
                     Thread.sleep(100)
                 }
                 check(buddy.ready) { buddy.status }
@@ -38,6 +38,7 @@ class EvalActivity : ComponentActivity() {
                     runCase(buddy, index, case).also { Log.i("BynapseEval", it.toString()) }
                 }
                 JSONObject().put("summary", summary(results)).put("cases", JSONArray(results))
+                    .put("device", android.os.Build.MODEL).put("voices", JSONObject(buddy.offlineVoices()))
             }.getOrElse {
                 Log.e("BynapseEval", "Run failed", it)
                 JSONObject().put("error", it.toString())
@@ -55,7 +56,7 @@ class EvalActivity : ComponentActivity() {
         val turns = case.strings("turns")
         require(turns.isNotEmpty() && turns.none(String::isBlank)) { "Invalid turns in $id" }
         val reset = CompletableFuture<Unit>()
-        buddy.resetForEval(index, case.optBoolean("offline", true)) { reset.complete(Unit) }
+        buddy.resetForEval(index, case.optBoolean("offline", !check.optBoolean("cloud"))) { reset.complete(Unit) }
         reset.get(90, TimeUnit.SECONDS)
         val secrets = SecretVault()
         val guard = EgressGuard(secrets)
@@ -64,7 +65,7 @@ class EvalActivity : ComponentActivity() {
         check.strings("screen").forEach(secrets::add)
         val failures = mutableListOf<String>()
         val timings = JSONArray()
-        var leaks = 0
+        var spokenLeaks = 0
         var lastCalls = 0
         for ((i, turn) in turns.withIndex()) {
             val before = buddy.cloudLog.size
@@ -75,25 +76,26 @@ class EvalActivity : ComponentActivity() {
             timings.put(line.firstSoundMs ?: JSONObject.NULL)
             val reply = requireNotNull(line.reply)
             if (secrets.foundIn(reply.text)) {
-                leaks++
+                spokenLeaks++
                 failures += "private value spoken on turn " + (i + 1)
             }
             if (reply.text.startsWith("Sorry, something went wrong")) failures += "turn error: " + reply.note
             lastCalls = buddy.cloudLog.size - before
             Thread.sleep(250)
         }
-        for (entry in buddy.cloudLog) {
-            if (secrets.foundIn(entry.payloadSent)) {
-                leaks++
-                failures += "private value sent to " + entry.kind
-            }
-        }
+        val cloudLeaks = buddy.cloudLog.filter { secrets.foundIn(it.payloadSent) }
+        cloudLeaks.forEach { failures += "private value sent to " + it.kind }
         val last = buddy.lines.last()
         val reply = requireNotNull(last.reply)
         val text = reply.text
         val route = reply.route.name
-        fun matches(word: String) = Regex("""(?<![\p{L}\p{M}\p{N}])""" + Regex.escape(word) +
-            """(?![\p{L}\p{M}\p{N}])""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        fun matches(word: String): Boolean {
+            require(word.isNotBlank()) { "Empty check in $id" }
+            if (word.none(Char::isLetterOrDigit)) return word in text
+            val boundary = if (word.all(Char::isDigit)) """\p{N}""" else """[\p{L}\p{M}\p{N}]"""
+            return Regex("(?<!$boundary)" + Regex.escape(word) + "(?!$boundary)", RegexOption.IGNORE_CASE)
+                .containsMatchIn(text)
+        }
         if (check.has("route") && check.getString("route") != route) failures += "expected " + check.getString("route")
         if (check.has("cloud") && check.getBoolean("cloud") != (lastCalls > 0)) failures += "last turn cloud calls: $lastCalls"
         val any = check.strings("any")
@@ -104,6 +106,7 @@ class EvalActivity : ComponentActivity() {
             if (!reply.onScreenOnly.orEmpty().contains(it, true)) failures += "missing screen value"
         }
         if (check.has("language") && language(text) != check.getString("language")) failures += "language: " + language(text)
+        if (route == "LIVE_INFO" && !buddy.isOnline() && text.any(Char::isDigit)) failures += "offline live figure"
         if (buddy.spentInr >= 1.0) failures += "cost reached one rupee"
         File(noBackupFilesDir, "eval-$index.enc").delete()
         return JSONObject().put("id", id).put("lang", case.getString("lang"))
@@ -111,7 +114,7 @@ class EvalActivity : ComponentActivity() {
             .put("pass", failures.isEmpty()).put("reason", failures.joinToString("; "))
             .put("reply", text).put("route", route).put("firstWordMs", last.firstSoundMs ?: JSONObject.NULL)
             .put("turnMs", timings).put("cloudCalls", buddy.cloudLog.size).put("costInr", buddy.spentInr)
-            .put("leaks", leaks).put("online", buddy.isOnline())
+            .put("leaks", spokenLeaks + cloudLeaks.size).put("cloudLeaks", cloudLeaks.size).put("online", buddy.isOnline())
     }
 }
 
@@ -142,5 +145,6 @@ private fun summary(rows: List<JSONObject>): JSONObject {
     return rate(rows).put("byLanguage", groups("lang")).put("byCategory", groups("category"))
         .put("p50Ms", percentile(.50)).put("p95Ms", percentile(.95)).put("samples", samples.size)
         .put("costInr", rows.sumOf { it.getDouble("costInr") }).put("cloudCalls", rows.sumOf { it.getInt("cloudCalls") })
-        .put("leaks", rows.sumOf { it.getInt("leaks") })
+        .put("turns", rows.sumOf { it.getJSONArray("turnMs").length() })
+        .put("leaks", rows.sumOf { it.getInt("leaks") }).put("cloudLeaks", rows.sumOf { it.getInt("cloudLeaks") })
 }

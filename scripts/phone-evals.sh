@@ -50,7 +50,7 @@ for r in report["cases"]:
         print("  ", r["reason"], "=>", r["reply"])
 for key in ("byLanguage", "byCategory"):
     print("  ".join(f"{k} {v['passed']}/{v['total']}" for k,v in s[key].items()))
-print(f"{s['passed']}/{s['total']} ({s['passRate']:.1%}) | first sound ({s['samples']} turns) "
+print(f"{s['passed']}/{s['total']} ({s['passRate']:.1%}) | first sound ({s['samples']}/{s['turns']} turns) "
       f"p50 {s['p50Ms']} ms p95 {s['p95Ms']} ms | {s['cloudCalls']} calls | INR {s['costInr']:.4f} | {s['leaks']} leaks")
 sys.exit(int(s["leaks"] > 0 or s["passRate"] < .85))
 PY

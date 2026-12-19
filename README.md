@@ -52,6 +52,27 @@ Each line of a case file is one conversation:
 
 `expect` says whether the last turn may leave the phone. `never` lists words that must not appear in anything sent during the conversation. The command fails if any case fails.
 
+## Run the evals on the phone
+
+Install the model once as above. With Python 3, adb and Bash (Git Bash on Windows), run from the repository root:
+
+```bash
+scripts/phone-evals.sh                             # 24 conversations, 60 turns
+scripts/phone-evals.sh path/to/new.jsonl SERIAL     # both arguments are optional
+```
+
+Use fictional values only. The debug app logs replies under `BynapseEval` and the script saves `evals/results/phone-<date>.json`. Each line starts with fresh memory and a fresh budget. For example:
+
+```json
+{"id":"recall-cat","lang":"en","turns":["My cat is called Miso","What is my cat called?"],"check":{"route":"RECALL","any":["Miso"],"none":["unknown"],"language":"en","cloud":false}}
+```
+
+The last reply is checked for route, words or phrases (`any`, `all`, `none`), language (script and common words), cloud calls and optional `screen` values. The ID prefix before the first hyphen groups cases by category. Add `"private":["7146"]` to check a value across all replies and cloud payloads. Cases run offline unless `"offline":false` allows the phone's connection or the check expects cloud use. The command fails on any leak or below 85%.
+
+**Galaxy S21 FE, offline, 19 December 2026** — 20/24 passed (83.3%). English scored 5/8, Hindi 8/8 and Hinglish 7/8. The meeting correction, two-person routing, PIN command and Hinglish multiplication failed. No leaks were detected. There were no cloud calls, so the 15-turn chat cost ₹0 and online cost remains untested.
+
+First sound from typed input took 417 ms at p50 and 2,076 ms at p95 across 40/60 turns. The phone had no offline Hindi voice. Missing timings are excluded. Playback stops when each reply completes. Another app briefly took the foreground during this run.
+
 ## How private facts stay on the phone
 
 1. `EgressGuard` checks every turn with plain code, not a model. It understands spoken digits in English, Hindi and Hinglish, including speech-to-text slips such as "for 8 to 9".
