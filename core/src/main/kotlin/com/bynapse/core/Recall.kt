@@ -97,8 +97,10 @@ internal class Recall(private val memory: Memory) {
             }
             return reply(result.answer, ids)
         }
-        if (localOnly(user, parsed = true))
+        if (localOnly(user, parsed = true)) {
+            if (memory.retrieveEvents(user, limit = 1).isNotEmpty()) return null
             return reply("I don't know. Please tell me the item and where you kept it, or open Packing.")
+        }
         return null
     }
 

@@ -66,8 +66,28 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
         }.sortedByDescending { it.first }.take(limit).map { it.second }.sortedBy { it.savedAtMs }
     }
 
+    /** Lightweight local RAG over all non-private history events (notes, locations, packing, photos, videos). */
+    @Synchronized fun retrieveEvents(query: String, limit: Int = 5): List<Event> {
+        val pool = events().filterNot { it.isPrivate }
+        if (pool.isEmpty()) return emptyList()
+        val terms = ragTokens(query)
+        if (terms.isEmpty()) return emptyList()
+        return pool.mapIndexedNotNull { idx, event ->
+            val body = buildString {
+                append(event.text).append(' ')
+                if (event.labels.isNotEmpty()) append(event.labels.joinToString(" ")).append(' ')
+                if (event.ocr.isNotBlank()) append(event.ocr).append(' ')
+                event.changes.forEach { append(it.item).append(' ').append(it.value).append(' ') }
+            }
+            val doc = ragTokens(body)
+            val overlap = terms.count { it in doc }
+            if (overlap == 0) null else (overlap * 1000 + idx) to event
+        }.sortedByDescending { it.first }.take(limit).map { it.second }.sortedBy { it.at }
+    }
+
     private fun ragTokens(text: String): Set<String> =
-        SpokenDigits.tokens(text).filter { it.length > 2 && it !in RAG_STOP }.toSet()
+        SpokenDigits.tokens(text).map { if (it.length > 3 && it.endsWith("s")) it.dropLast(1) else it }
+            .filter { it.length > 2 && it !in RAG_STOP }.toSet()
 
     @Synchronized fun remember(text: String, isPrivate: Boolean, source: String = "Typed"): Fact =
         Fact(nextId++, text.trim(), clockMs(), isPrivate, source).also { facts += it }

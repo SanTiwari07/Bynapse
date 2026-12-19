@@ -60,6 +60,7 @@ object Router {
     private val TOLD = words("told said saved stored store save mentioned remember bataya bola kaha yaad बताया बोला कहा याद सेव स्टोर")
     private val SAVED = words("saved stored store save सेव स्टोर")
     private val KEEP = words("remember note yaad याद")
+    private val KEEP_PHRASES = listOf("keep in mind", "bear in mind", "dont forget", "don t forget")
     private val CORRECTION = words("actually instead moved shifted postponed rescheduled badal change changed बदल असल")
     private val ABOUT_ME = words("allergic allergy live work like love hate prefer name birthday meeting appointment flight parked rehta rehti pasand एलर्जी रहता रहती पसंद नाम मीटिंग")
     private val MOOD = words("mood sad tired bored happy angry thak udaas bore मूड उदास थक बोर")
@@ -103,7 +104,7 @@ object Router {
             (any(LIVE) && (!any(EXPLAIN) || any(NOW))) || LIVE_PHRASES.any { it in padded } -> if (!asks && any(KEEP)) Route.REMEMBER else Route.LIVE_INFO
             asks && any(POSSESSIVE) -> Route.RECALL
             asks && any(MINE) && any(ABOUT_ME) -> Route.RECALL
-            !asks && (any(KEEP) || any(CORRECTION)) -> Route.REMEMBER
+            !asks && (any(KEEP) || KEEP_PHRASES.any { it in padded } || any(CORRECTION)) -> Route.REMEMBER
             !asks && any(MINE) && !any(MOOD) && (any(POSSESSIVE) || any(ABOUT_ME)) -> Route.REMEMBER
             any(COMPLEX_WORDS) || COMPLEX_PHRASES.any { it in padded } || said.size > 30 -> Route.COMPLEX
             else -> Route.CHAT

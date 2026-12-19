@@ -86,6 +86,12 @@ class JournalTest {
         val followUp = fresh.reply("Previous answer multiplied by 4", "Voice") {}
         assertEquals("That's 16.", followUp.text)
         assertTrue(reloaded.retrieveQa("2 plus 2").any { it.buddy == "That's 4." })
+        // Natural "keep in mind" + conversational recall + history RAG
+        val saved = fresh.reply("Keep in mind that my earphone is right side of my head.", "Voice") {}
+        assertFalse(saved.usedCloud)
+        val recalled = fresh.reply("Actually, I forgot where my earphones are kept. Can you tell me?", "Voice") {}
+        assertTrue(recalled.text, "right side of my head" in recalled.text.lowercase())
+        assertTrue(reloaded.retrieveEvents("where are my earphones").isNotEmpty())
     }
 
     @Test fun datedCorrectionsAndPrivateSummary() {
