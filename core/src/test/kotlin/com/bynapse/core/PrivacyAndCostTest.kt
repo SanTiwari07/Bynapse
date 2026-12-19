@@ -57,6 +57,24 @@ class PrivacyAndCostTest {
         assertEquals(1, failing.log.size)
     }
 
+    @Test fun liveSetupRefusalKeepsReceiptWithoutClaimingThePromptWasSent() {
+        val meter = CostMeter()
+        val gateway = CloudGateway(guard, meter, mapOf(
+            CloudKind.LIVE to CloudTransport { throw RefusedException("quota exhausted", payloadSent = false) },
+            CloudKind.TEXT to CloudTransport { throw RefusedException("HTTP 429") },
+        ))
+        val request = allow("My PIN is 8127, find lunch near Pune")
+        assertTrue(gateway.send(CloudKind.LIVE, request, 0.70) is CloudResult.StayLocal)
+        assertTrue(gateway.send(CloudKind.TEXT, request, 0.60) is CloudResult.StayLocal)
+        val (setup, text) = gateway.log
+        assertEquals("setup refused: quota exhausted", setup.outcome)
+        assertEquals("", setup.payloadSent)
+        assertFalse(setup.privateRemoved)
+        assertEquals("find lunch near Pune", text.payloadSent)
+        assertTrue(text.privateRemoved)
+        assertEquals(0.0, meter.spentInr, 0.0)
+    }
+
     @Test fun replyCostCountsThinkingTokensAndKeepsTheServedModel() {
         val reply = GeminiText.parse(
             """{"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":"Hi"}]}}],

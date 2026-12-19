@@ -1,10 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <activity android:name=".EvalActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" />
-        <activity android:name=".BenchActivity" android:exported="true" />
-        <activity android:name=".DemoActivity" android:exported="true" />
-        <activity android:name=".SensesActivity" android:exported="true" />
-        <activity android:name=".UiSampleActivity" android:exported="true" />
-        <activity android:name=".WakeActivity" android:exported="true" />
+        <provider android:name=".DemoAccessProvider" android:authorities="com.bynapse.app.demo"
+            android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".EvalActivity" android:permission="android.permission.DUMP" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".BenchActivity" android:permission="android.permission.DUMP" android:exported="true" />
+        <activity android:name=".DemoActivity" android:permission="android.permission.DUMP" android:exported="true" />
+        <activity android:name=".SensesActivity" android:permission="android.permission.DUMP" android:exported="true" />
+        <activity android:name=".VisualEvalActivity" android:exported="true" android:permission="android.permission.DUMP" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".UiSampleActivity" android:permission="android.permission.DUMP" android:exported="true" />
+        <activity android:name=".WakeActivity" android:permission="android.permission.DUMP" android:exported="true" />
     </application>
 </manifest>

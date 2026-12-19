@@ -221,6 +221,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
     }
 
     private fun openMic(): AudioRecord? {
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return null
         val minBytes = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,

@@ -156,7 +156,7 @@ class Mouth(context: Context, private val onSpeaking: (Boolean) -> Unit) {
     private val queued = mutableSetOf<String>()
     private var count = 0
     @Volatile var onFirstSound: (() -> Unit)? = null
-    private var ready = false
+    @Volatile private var ready = false
     private val engine: TextToSpeech = TextToSpeech(context, { status -> ready = status == TextToSpeech.SUCCESS; started() }, GOOGLE_TTS)
     private val voices by lazy {
         engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
@@ -221,21 +221,26 @@ class PcmPlayer(private val onFirstSound: () -> Unit, private val onSpeaking: (B
     @Volatile private var stopped = false
     val seconds: Double get() = bytes / 2.0 / RATE
 
-    fun write(pcm: ByteArray) {
+    @Synchronized fun write(pcm: ByteArray) {
+        if (stopped || queue.isShutdown || pcm.isEmpty()) return
         if (bytes == 0L) { track.play(); onFirstSound(); onSpeaking(true) }
         bytes += pcm.size
         queue.execute { if (!stopped) track.write(pcm, 0, pcm.size) }
     }
 
-    fun finish() {
+    @Synchronized fun finish() {
+        if (queue.isShutdown) return
         queue.execute {
-            if (!stopped) {
-                val unplayed = bytes / 2 - track.playbackHeadPosition
-                track.stop() // The rest of the buffer still plays.
-                Thread.sleep((unplayed * 1000 / RATE).coerceIn(0, 1_000))
+            try {
+                if (!stopped && bytes > 0) {
+                    val unplayed = bytes / 2 - track.playbackHeadPosition
+                    track.stop()
+                    Thread.sleep((unplayed * 1000 / RATE).coerceIn(0, 1_000))
+                }
+            } finally {
+                track.release()
+                onSpeaking(false)
             }
-            track.release()
-            onSpeaking(false)
         }
         queue.shutdown()
     }

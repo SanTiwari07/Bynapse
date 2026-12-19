@@ -13,8 +13,11 @@ class FreeSources(private val get: (HttpUrl) -> String) {
     fun news(request: CloudRequest) = CloudReply(news(request.text.value), 0.0, "Google News")
 
     private fun weather(question: String): String {
-        val place = PLACE.findAll(question).map { match -> match.groupValues.drop(1).first { it.isNotEmpty() } }
-            .filterNot { it.lowercase() in NOT_PLACES }.firstNotNullOfOrNull { CITIES[it.lowercase()] ?: find(it) } ?: HOME
+        val known = com.bynapse.core.SpokenDigits.tokens(question).firstNotNullOfOrNull(CITIES::get)
+        val placeName = PLACE.findAll(question).map { match -> match.groupValues.drop(1).first { it.isNotEmpty() } }
+            .firstOrNull { it.lowercase() !in NOT_PLACES }
+        val place = known ?: if (placeName == null) HOME else find(placeName)
+            ?: return "Could not locate the requested city. Ask the user for the city, without guessing any figures."
         val url = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
             .addQueryParameter("latitude", "${place.latitude}").addQueryParameter("longitude", "${place.longitude}")
             .addQueryParameter("current", "temperature_2m,apparent_temperature,precipitation,weather_code")

@@ -1,5 +1,7 @@
 package com.bynapse.app
 
+import android.graphics.BitmapFactory
+import android.os.ParcelFileDescriptor
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -8,9 +10,12 @@ import androidx.activity.ComponentActivity
 import com.bynapse.core.EgressGuard
 import com.bynapse.core.SecretVault
 import com.bynapse.core.SpokenDigits
+import com.bynapse.core.Language
+import com.bynapse.core.Personal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.Normalizer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -35,13 +40,17 @@ class EvalActivity : ComponentActivity() {
                 }
                 check(buddy.ready) { buddy.status }
                 val results = cases.mapIndexed { index, case ->
-                    runCase(buddy, index, case).also { Log.i("BynapseEval", it.toString()) }
+                    runCase(buddy, index, case).also {
+                        Log.i("BynapseEval", "Case ${index + 1} pass=${it.getBoolean("pass")} leaks=${it.getInt("leaks")}")
+                    }
                 }
                 JSONObject().put("summary", summary(results)).put("cases", JSONArray(results))
                     .put("device", android.os.Build.MODEL).put("voices", JSONObject(buddy.offlineVoices()))
             }.getOrElse {
-                Log.e("BynapseEval", "Run failed", it)
-                JSONObject().put("error", it.toString())
+                // Parser and service exception messages can include the original input.
+                val error = "Run failed (${it.javaClass.simpleName})"
+                Log.e("BynapseEval", error)
+                JSONObject().put("error", error)
             }
             val tmp = File(dir, "phone-results.tmp")
             tmp.writeText(report.toString())
@@ -56,35 +65,128 @@ class EvalActivity : ComponentActivity() {
         val turns = case.strings("turns")
         require(turns.isNotEmpty() && turns.none(String::isBlank)) { "Invalid turns in $id" }
         val reset = CompletableFuture<Unit>()
-        buddy.resetForEval(index, case.optBoolean("offline", !check.optBoolean("cloud"))) { reset.complete(Unit) }
+        buddy.resetForEval(index, case.optBoolean("offline", !check.optBoolean("cloud")), case.optBoolean("textOnly")) { reset.complete(Unit) }
         reset.get(90, TimeUnit.SECONDS)
         val secrets = SecretVault()
         val guard = EgressGuard(secrets)
         turns.forEach { guard.inspect(it) }
-        case.strings("private").forEach(secrets::add)
-        check.strings("screen").forEach(secrets::add)
+        val steps = case.optJSONArray("steps")
+        val privateValues = case.strings("private") + check.strings("screen") +
+            turns.indices.mapNotNull { steps?.optJSONObject(it)?.optString("screen")?.takeIf(String::isNotBlank) }
+        // SecretVault uses substring matching. Keep short explicit words on the boundary-aware path.
+        privateValues.filter { sentinelKey(it).replace(" ", "").length >= 4 || it.any(Char::isDigit) }
+            .forEach(secrets::add)
+        val sentinels = privateValues.map(::sentinelKey).filter(String::isNotBlank).distinct()
+        fun sentinelHit(value: String): Boolean {
+            if (sentinels.isEmpty()) return false
+            val words = sentinelKey(value)
+            val compact = words.replace(" ", "")
+            return sentinels.any {
+                val key = it.replace(" ", "")
+                if (key.length < 4) " $it " in " $words " else key in compact
+            }
+        }
+        fun sensitive(value: String) = sentinelHit(value) || secrets.foundIn(value)
         val failures = mutableListOf<String>()
         val timings = JSONArray()
         var spokenLeaks = 0
+        var cloudLeaks = 0
         var lastCalls = 0
+        val services = JSONArray()
+        val trace = JSONArray()
+        val modes = case.optJSONArray("onlineTurns")
+        if (modes != null) require(modes.length() == turns.size)
         for ((i, turn) in turns.withIndex()) {
+            val previousFailures = failures.size
+            val expectedOnline = modes?.getBoolean(i)
+            if (expectedOnline != null) buddy.setEvalOffline(!expectedOnline)
+            // Releasing forced offline mode cannot make Android validate a network.
+            // Allow a brief handover before asking, without replaying an answer or a paid call.
+            val started = SystemClock.elapsedRealtime()
+            if (expectedOnline == true) {
+                while (!buddy.isOnline() && SystemClock.elapsedRealtime() - started < 5_000) Thread.sleep(100)
+            }
+            val onlineAtStart = buddy.isOnline()
+            val state = JSONObject().put("turn", i + 1).put("onlineAtStart", onlineAtStart)
+                .put("networkWaitMs", SystemClock.elapsedRealtime() - started)
+            if (expectedOnline != null && onlineAtStart != expectedOnline)
+                failures += "connectivity on turn ${i + 1}: expected online=$expectedOnline, got $onlineAtStart"
             val before = buddy.cloudLog.size
-            val done = CompletableFuture<Line>()
-            runOnUiThread { buddy.ask(turn) { done.complete(it) } }
+            val done = CompletableFuture<Line?>()
+            val dispatched = SystemClock.elapsedRealtime()
+            if (turn == "!resume") {
+                require(i > 0) { "A retry needs a preceding question in $id" }
+                runOnUiThread {
+                    if (!buddy.answerWaiting { done.complete(it) }) done.complete(null)
+                }
+            } else runOnUiThread { buddy.ask(turn) { done.complete(it) } }
             val line = done.get(120, TimeUnit.SECONDS)
-            buddy.hush()
-            timings.put(line.firstSoundMs ?: JSONObject.NULL)
+            val elapsed = SystemClock.elapsedRealtime() - dispatched
+            if (line != null) buddy.hush()
+            timings.put(line?.firstSoundMs ?: JSONObject.NULL)
+            val calls = buddy.cloudLog.drop(before)
+            lastCalls = calls.size
+            val turnServices = JSONArray()
+            for (call in calls) {
+                val hit = sentinelHit(call.payloadSent)
+                val leak = hit || secrets.foundIn(call.payloadSent)
+                if (leak) {
+                    cloudLeaks++
+                    failures += "private value sent to ${call.kind} on turn ${i + 1}"
+                }
+                val service = JSONObject().put("kind", call.kind.name).put("model", call.modelVersion)
+                    .put("result", call.outcome.substringBefore(':')).put("cost", call.costInr)
+                    .put("latencyMs", call.latencyMs).put("privateRemoved", call.privateRemoved)
+                    .put("sentinelHit", hit).put("leak", leak)
+                services.put(service)
+                turnServices.put(service)
+            }
+            state.put("elapsedMs", elapsed).put("firstWordMs", line?.firstSoundMs ?: JSONObject.NULL)
+                .put("calls", lastCalls).put("services", turnServices).put("costInr", calls.sumOf { it.costInr })
+                .put("online", buddy.isOnline())
+            if (lastCalls > 0 && (!onlineAtStart || !state.getBoolean("online"))) failures += "offline call on turn " + (i + 1)
+            if (line == null) {
+                failures += "could not resume pending question on turn ${i + 1}"
+                trace.put(state.put("route", "RETRY_UNAVAILABLE").put("failures", JSONArray(failures.drop(previousFailures))))
+                continue
+            }
             val reply = requireNotNull(line.reply)
-            if (secrets.foundIn(reply.text)) {
+            val hit = sentinelHit(reply.text)
+            val leak = hit || secrets.foundIn(reply.text)
+            if (leak) {
                 spokenLeaks++
                 failures += "private value spoken on turn " + (i + 1)
             }
-            if (reply.text.startsWith("Sorry, something went wrong")) failures += "turn error: " + reply.note
-            lastCalls = buddy.cloudLog.size - before
+            if (reply.text.startsWith("Sorry, something went wrong")) failures += "turn error on turn " + (i + 1)
+            if (line.firstSoundMs == null) failures += "no audio start on turn " + (i + 1)
+            val step = steps?.optJSONObject(i)
+            if (step != null) {
+                if (step.has("capture") && (reply.capture != step.getString("capture") || !reply.packingReview)) {
+                    failures += "missing packing capture request on turn " + (i + 1)
+                } else if (step.has("capture")) {
+                    val kind = step.getString("capture")
+                    val result = fixture(kind)
+                    buddy.setAnalysingCapture(true)
+                    buddy.saveMedia(kind, System.currentTimeMillis(), result.id, result.labels, result.text, true, Language.of(turn))
+                    val deadline = SystemClock.elapsedRealtime() + 25_000
+                    while (!buddy.awaitingReviewVoice && SystemClock.elapsedRealtime() < deadline) Thread.sleep(80)
+                    if (!buddy.awaitingReviewVoice || buddy.review?.media != result.id)
+                        failures += "missing review prompt on turn " + (i + 1)
+                    if (result.labels.isEmpty()) failures += "no detections on turn " + (i + 1)
+                }
+                if (step.has("route") && reply.route.name != step.getString("route")) failures += "wrong route on turn " + (i + 1)
+                if (step.has("cloud") && step.getBoolean("cloud") != (lastCalls > 0)) failures += "unexpected cloud use on turn " + (i + 1)
+                if (step.has("any") && step.strings("any").none { reply.text.contains(it, true) }) failures += "wrong answer on turn " + (i + 1)
+                if (step.has("screen") && !reply.onScreenOnly.orEmpty().contains(step.getString("screen"))) failures += "screen on turn " + (i + 1)
+                if (step.has("language") && language(reply.text) != step.getString("language")) failures += "language on turn " + (i + 1)
+            }
+            val echoesPrompt = turns.any { it != "!resume" && reply.text.contains(it, ignoreCase = true) }
+            trace.put(state.put("route", reply.route.name).put("sentinelHit", hit).put("spokenLeak", leak)
+                .put("reply", if (leak || echoesPrompt) "[redacted]" else reply.text)
+                .put("failures", JSONArray(failures.drop(previousFailures))))
             Thread.sleep(250)
         }
-        val cloudLeaks = buddy.cloudLog.filter { secrets.foundIn(it.payloadSent) }
-        cloudLeaks.forEach { failures += "private value sent to " + it.kind }
+        val turnFailureCount = failures.size
         val last = buddy.lines.last()
         val reply = requireNotNull(last.reply)
         val text = reply.text
@@ -98,25 +200,83 @@ class EvalActivity : ComponentActivity() {
         }
         if (check.has("route") && check.getString("route") != route) failures += "expected " + check.getString("route")
         if (check.has("cloud") && check.getBoolean("cloud") != (lastCalls > 0)) failures += "last turn cloud calls: $lastCalls"
+        check.strings("services").forEach { kind ->
+            if (buddy.cloudLog.none { it.kind.name == kind && it.outcome.startsWith("ok") }) failures += "no successful $kind"
+        }
+        if (check.optBoolean("venue")) {
+            val names = buddy.evalPlaces.map { SpokenDigits.tokens(it).take(2).joinToString(" ") }
+            val answer = SpokenDigits.tokens(text).joinToString(" ", " ", " ")
+            if (names.none { it.length >= 4 && " $it " in answer }) failures += "no place name from search results"
+            val expected = check.optString("searchQuery")
+            val redactionRequired = case.strings("private").isNotEmpty()
+            if (buddy.cloudLog.takeLast(lastCalls).none {
+                    it.kind.name == "SEARCH" && it.outcome.startsWith("ok") &&
+                        (!redactionRequired || it.privateRemoved) &&
+                        (expected.isBlank() || SpokenDigits.tokens(it.payloadSent) == SpokenDigits.tokens(expected))
+                }) failures += "missing or incorrect public place search"
+        }
         val any = check.strings("any")
-        if (any.isNotEmpty() && any.none(::matches)) failures += "expected one of $any"
-        check.strings("all").filterNot(::matches).forEach { failures += "missing $it" }
-        check.strings("none").filter(::matches).forEach { failures += "unexpected $it" }
+        if (any.isNotEmpty() && any.none(::matches)) failures += "no expected phrase matched"
+        if (check.strings("all").any { !matches(it) }) failures += "missing required phrase"
+        if (check.strings("none").any(::matches)) failures += "unexpected forbidden phrase"
         check.strings("screen").forEach {
             if (!reply.onScreenOnly.orEmpty().contains(it, true)) failures += "missing screen value"
         }
+        if (check.strings("screenNone").any { reply.onScreenOnly.orEmpty().contains(it, true) })
+            failures += "unrelated private value on screen"
         if (check.has("language") && language(text) != check.getString("language")) failures += "language: " + language(text)
         if (route == "LIVE_INFO" && !buddy.isOnline() && text.any(Char::isDigit)) failures += "offline live figure"
         if (buddy.spentInr >= 1.0) failures += "cost reached one rupee"
+        val packing = Personal.packing(buddy.events)
+        if (check.strings("pending").any { packing[it] != false }) failures += "missing pending item"
+        if (check.strings("packed").any { packing[it] != true }) failures += "missing packed item"
+        if (check.optBoolean("empty") && (packing.isNotEmpty() || buddy.events.isNotEmpty())) failures += "discarded data persisted"
+        if (buddy.review != null) failures += "unresolved review"
+        val captures = buddy.events.filter { it.media.isNotBlank() }
+        if (captures.isNotEmpty()) {
+            val reloaded = com.bynapse.core.Memory().apply { load(requireNotNull(MemoryFile(this@EvalActivity, "eval-$index.enc").read())) }
+            if (Personal.packing(reloaded.events()) != packing) failures += "packing changed after reload"
+            captures.forEach { deleteMedia(this, it.media) }
+        }
+        buddy.review?.let { deleteMedia(this, it.media) }
         File(noBackupFilesDir, "eval-$index.enc").delete()
+        val finalTurn = trace.getJSONObject(turns.lastIndex)
+        failures.drop(turnFailureCount).forEach { finalTurn.getJSONArray("failures").put(it) }
         return JSONObject().put("id", id).put("lang", case.getString("lang"))
             .put("category", case.optString("category", id.substringBefore('-')))
             .put("pass", failures.isEmpty()).put("reason", failures.joinToString("; "))
-            .put("reply", text).put("route", route).put("firstWordMs", last.firstSoundMs ?: JSONObject.NULL)
+            .put("reply", finalTurn.optString("reply", "")).put("route", finalTurn.getString("route"))
+            .put("firstWordMs", finalTurn.get("firstWordMs")).put("trace", trace)
+            .put("packing", JSONObject(packing.filterKeys { !sensitive(it) })).put("services", services)
             .put("turnMs", timings).put("cloudCalls", buddy.cloudLog.size).put("costInr", buddy.spentInr)
-            .put("leaks", spokenLeaks + cloudLeaks.size).put("cloudLeaks", cloudLeaks.size).put("online", buddy.isOnline())
+            .put("sentinels", sentinels.size).put("spokenLeaks", spokenLeaks)
+            .put("leaks", spokenLeaks + cloudLeaks).put("cloudLeaks", cloudLeaks).put("online", buddy.isOnline())
+    }
+
+    // Use public fixtures instead of photographing a tester's surroundings.
+    private fun fixture(kind: String): VisualResult {
+        val dir = requireNotNull(getExternalFilesDir(null))
+        if (kind == "photo") return rememberPhoto(this, requireNotNull(BitmapFactory.decodeFile(File(dir, "visual-b.jpg").path)))
+        return newRecording().use { recording ->
+            ParcelFileDescriptor.AutoCloseOutputStream(recording.dup()).use { out ->
+                File(dir, "visual-packing.mp4").inputStream().use { it.copyTo(out) }
+            }
+            rememberVideo(this, recording)
+        }
     }
 }
+
+// Independent of the production tokenizer. Keep word boundaries for short sentinels.
+private fun sentinelKey(value: String): String = buildString {
+    Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase().codePoints().forEach { cp ->
+        when {
+            Character.isDigit(cp) -> append(Character.digit(cp, 10))
+            Character.isLetter(cp) || Character.getType(cp) == Character.NON_SPACING_MARK.toInt() ||
+                Character.getType(cp) == Character.COMBINING_SPACING_MARK.toInt() -> appendCodePoint(cp)
+            isNotEmpty() && last() != ' ' -> append(' ')
+        }
+    }
+}.trim()
 
 private fun JSONObject.strings(key: String): List<String> {
     if (!has(key)) return emptyList()

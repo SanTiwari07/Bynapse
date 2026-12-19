@@ -26,8 +26,8 @@ class CloudReply(val text: String, val costInr: Double?, val modelVersion: Strin
 /** Thrown by a transport only when it is certain that no bytes left the phone. */
 class NotSentException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** The service answered with an error before doing any work, so nothing is billed. The words did leave the phone. */
-class RefusedException(message: String) : Exception(message)
+/** An unbilled refusal can happen during live setup before any user text has left the phone. */
+class RefusedException(message: String, val payloadSent: Boolean = true) : Exception(message)
 
 /** The network went away while the cloud voice was talking. [heard] is what the user has heard of the answer. */
 class CutOffException(val heard: String) : Exception("cut off")
@@ -77,20 +77,25 @@ class CloudGateway(
         val hold = meter.reserve(worstCaseInr) ?: return CloudResult.StayLocal("chat budget reached")
 
         val start = clockMs()
-        fun record(cost: Double, version: String, outcome: String) = synchronized(entries) {
-            entries += CloudLogEntry(kind, request.payload, cost, version, clockMs() - start, outcome, allowed.dropped)
+        fun record(cost: Double, version: String, outcome: String, payloadSent: Boolean = true) = synchronized(entries) {
+            entries += CloudLogEntry(kind, if (payloadSent) request.payload else "", cost, version,
+                clockMs() - start, outcome, payloadSent && allowed.dropped)
         }
         return try {
             val reply = transport.send(request)
-            if (reply.costInr != null) hold.settle(reply.costInr) else hold.keepEstimate()
-            record(reply.costInr ?: worstCaseInr, reply.modelVersion, "ok")
+            val cost = reply.costInr?.takeIf { it.isFinite() && it >= 0 }
+            if (cost != null) hold.settle(cost) else hold.keepEstimate()
+            record(cost ?: worstCaseInr, reply.modelVersion, if (cost == null) "ok (estimated)" else "ok")
+            if (reply.text.isBlank() && !reply.alreadySpoken) return CloudResult.StayLocal("empty reply")
+            if (guard.containsValue(reply.text)) return CloudResult.StayLocal("private value in result")
             CloudResult.Answer(reply.text, reply.alreadySpoken)
         } catch (e: NotSentException) {
             hold.release()
             CloudResult.StayLocal("offline")
         } catch (e: RefusedException) {
             hold.release()
-            record(0.0, "none", "refused: ${e.message}")
+            val stage = if (e.payloadSent) "refused" else "setup refused"
+            record(0.0, "none", "$stage: ${e.message}", e.payloadSent)
             CloudResult.StayLocal("the service refused the call")
         } catch (e: CutOffException) {
             hold.keepEstimate()
@@ -112,8 +117,13 @@ private const val CLOUD_PERSONA = Assistant.PERSONA +
 private fun content(text: String) = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))
 
 /** Counts every UTF-8 byte as a token, which overestimates. */
-private fun worstCaseTokens(allowed: Verdict.Allow, web: CloudResult.Answer?) = CLOUD_PERSONA.length + 100 +
-    (allowed.context.map { it.value } + allowed.text.value + web?.text.orEmpty().take(CloudGateway.WEB_LIMIT)).sumOf { it.toByteArray().size }
+private fun worstCaseTokens(allowed: Verdict.Allow, web: CloudResult.Answer?): Int {
+    val request = CloudRequest(CloudKind.TEXT, allowed.text, allowed.context, web?.text?.take(CloudGateway.WEB_LIMIT))
+    return inputBound(request)
+}
+
+private fun inputBound(request: CloudRequest) =
+    CLOUD_PERSONA.toByteArray().size + request.prompt.toByteArray().size + 100
 
 /** Request and response format for Gemini generateContent. Kept here so it is tested off-device. */
 object GeminiText {
@@ -131,7 +141,9 @@ object GeminiText {
         val text = (0 until parts.length()).map(parts::getJSONObject)
             .filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") }.trim()
         check(text.isNotEmpty()) { "empty reply" }
-        val cost = root.optJSONObject("usageMetadata")?.let {
+        val cost = root.optJSONObject("usageMetadata")?.takeIf {
+            it.optInt("promptTokenCount") > 0 && it.optInt("candidatesTokenCount") > 0
+        }?.let {
             // Thinking tokens are billed as output.
             Rates.textInr(it.optInt("promptTokenCount"), it.optInt("candidatesTokenCount") + it.optInt("thoughtsTokenCount"))
         }
@@ -146,8 +158,6 @@ object GeminiText {
 object GeminiLive {
     /** Thinking (300 to 500 tokens when measured) and speech (25 a second) share this limit. */
     private const val MAX_OUTPUT_TOKENS = 800
-    private const val USUAL_THINKING_TOKENS = 500
-    private const val USUAL_SECONDS = 9.0
 
     /** The app hangs up here, so a runaway reply cannot run up the bill. */
     const val MAX_SECONDS = 14.0
@@ -168,9 +178,14 @@ object GeminiLive {
         .put("turns", JSONArray().put(content(request.prompt).put("role", "user")))
         .put("turnComplete", true)).toString()
 
+    private const val AUDIO_TOKENS_PER_SECOND = 25
+    private fun remainingThinking(seconds: Double) =
+        (MAX_OUTPUT_TOKENS - (seconds * AUDIO_TOKENS_PER_SECOND).toInt()).coerceAtLeast(0)
+
     fun costInr(request: CloudRequest, inputTokens: Int?, thinkingTokens: Int?, spokenSeconds: Double) = Rates.liveInr(
-        inputTokens ?: (request.prompt.toByteArray().size + CLOUD_PERSONA.length), thinkingTokens ?: USUAL_THINKING_TOKENS, spokenSeconds)
+        inputTokens ?: inputBound(request), thinkingTokens ?: remainingThinking(spokenSeconds), spokenSeconds)
 
     fun worstCaseInr(allowed: Verdict.Allow, web: CloudResult.Answer?) =
-        Rates.liveInr(worstCaseTokens(allowed, web), USUAL_THINKING_TOKENS, USUAL_SECONDS)
+        // Speech is dearer per token. Use the largest speech share, plus a second for the last PCM chunk.
+        Rates.liveInr(worstCaseTokens(allowed, web), remainingThinking(MAX_SECONDS), MAX_SECONDS + 1)
 }

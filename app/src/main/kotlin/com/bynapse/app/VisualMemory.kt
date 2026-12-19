@@ -2,6 +2,12 @@ package com.bynapse.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -43,10 +49,10 @@ private fun Bitmap.jpeg() = ByteArrayOutputStream().use {
 
 private fun Bitmap.resize(side: Int): Bitmap {
     val scale = side.toFloat() / maxOf(width, height)
-    return Bitmap.createScaledBitmap(this, (width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1), true)
+    return this.scale((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
 }
 
-private fun Bitmap.clearFrame(): Boolean {
+internal fun Bitmap.clearFrame(): Boolean {
     val small = resize(480)
     val luma = IntArray(small.width * small.height)
     small.getPixels(luma, 0, small.width, 0, 0, small.width, small.height)
@@ -60,6 +66,16 @@ private fun Bitmap.clearFrame(): Boolean {
 private class Detector(context: Context) : AutoCloseable {
     private val names: List<String>
     private val engine: Interpreter
+    private val rgb = ByteBuffer.allocateDirect(320 * 320 * 3)
+    private val pixels = IntArray(320 * 320)
+    private val input = createBitmap(320, 320)
+    private val canvas = Canvas(input)
+    private val target = Rect(0, 0, 320, 320)
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val boxes = arrayOf(Array(25) { FloatArray(4) })
+    private val classes = arrayOf(FloatArray(25))
+    private val scores = arrayOf(FloatArray(25))
+    private val count = FloatArray(1)
 
     init {
         // Model and class names are one unmodified TensorFlow distribution.
@@ -76,18 +92,66 @@ private class Detector(context: Context) : AutoCloseable {
         engine = Interpreter(model, Interpreter.Options().setNumThreads(2))
     }
 
-    fun detect(frame: Bitmap): List<String> {
-        val rgb = ByteBuffer.allocateDirect(320 * 320 * 3)
-        val pixels = IntArray(320 * 320)
-        Bitmap.createScaledBitmap(frame, 320, 320, true).getPixels(pixels, 0, 320, 0, 0, 320, 320)
+    private data class Detection(val name: String, val score: Float, val bounds: RectF) {
+        fun overlaps(other: Detection): Boolean {
+            val overlap = RectF(bounds)
+            if (!overlap.intersect(other.bounds)) return false
+            val area = overlap.width() * overlap.height()
+            val union = bounds.width() * bounds.height() +
+                other.bounds.width() * other.bounds.height() - area
+            return area > .60f * union
+        }
+    }
+
+    fun detect(frame: Bitmap, detailed: Boolean): Map<String, Float> {
+        val w = frame.width
+        val h = frame.height
+        val found = mutableListOf<Detection>()
+        infer(frame, Rect(0, 0, w, h), .38f, found)
+        // A tall camera frame squeezed into a square can turn a bottle into a vase.
+        // Preserve proportions in the centre. The centre pass keeps the object
+        // the user is aiming at intact when the edge tiles cut through it.
+        val side = minOf(w, h)
+        if (detailed && side >= 320) {
+            val x0 = (w - side) / 2
+            val y0 = (h - side) / 2
+            if (w != h) infer(frame, Rect(x0, y0, x0 + side, y0 + side), .40f, found)
+            // Keep the wider context of standard photos for small items near edges.
+            // For wide-screen video limit distortion with overlapping square crops.
+            val wide = maxOf(w, h) * 2 > side * 3
+            val width = if (wide) side else w * 2 / 3
+            val height = if (wide) side else h * 2 / 3
+            for (x in setOf(0, w - width)) for (y in setOf(0, h - height)) {
+                infer(frame, Rect(x, y, x + width, y + height), .52f, found)
+            }
+        }
+        // Across overlapping views of one frame, keep only the strongest label
+        // for the same physical region. Do not merge items merely sharing a class.
+        val kept = mutableListOf<Detection>()
+        for (detection in found.sortedByDescending { it.score }) {
+            if (kept.none { it.overlaps(detection) }) kept += detection
+        }
+        return kept.groupBy { it.name }.mapValues { (_, items) -> items.maxOf { it.score } }
+    }
+
+    private fun infer(frame: Bitmap, source: Rect, threshold: Float, found: MutableList<Detection>) {
+        canvas.drawBitmap(frame, source, target, paint)
+        input.getPixels(pixels, 0, 320, 0, 0, 320, 320)
+        rgb.clear()
         for (p in pixels) rgb.put((p shr 16).toByte()).put((p shr 8).toByte()).put(p.toByte())
         rgb.rewind()
-        val classes = arrayOf(FloatArray(25))
-        val scores = arrayOf(FloatArray(25))
-        val count = FloatArray(1)
-        engine.runForMultipleInputsOutputs(arrayOf(rgb), mapOf(1 to classes, 2 to scores, 3 to count))
-        return (0 until count[0].toInt().coerceIn(0, 25)).mapNotNull { i ->
-            if (scores[0][i] >= .38f) names.getOrNull(classes[0][i].toInt()) else null
+        engine.runForMultipleInputsOutputs(arrayOf(rgb), mapOf(0 to boxes, 1 to classes, 2 to scores, 3 to count))
+        for (i in 0 until count[0].toInt().coerceIn(0, 25)) {
+            val name = names.getOrNull(classes[0][i].toInt()) ?: continue
+            val score = scores[0][i]
+            if (score < threshold || name == "???") continue
+            // EfficientDet returns normalised top, left, bottom, right in crop coordinates.
+            val box = boxes[0][i]
+            val bounds = RectF(
+                source.left + box[1] * source.width(), source.top + box[0] * source.height(),
+                source.left + box[3] * source.width(), source.top + box[2] * source.height(),
+            )
+            if (!bounds.isEmpty) found += Detection(name, score, bounds)
         }
     }
 
@@ -103,10 +167,11 @@ internal fun rememberVideo(context: Context, recording: ParcelFileDescriptor): V
         decoder.setDataSource(recording.fileDescriptor)
         val ms = requireNotNull(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
         // Retry nearby if the middle of a segment is dark or motion-blurred.
-        for (segment in 0..4) {
-            for (offset in listOf(100, 45, 155)) {
-                val time = ms * (segment * 200 + offset)
-                val frame = decoder.getFrameAtTime(time, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+        val segments = ((ms + 999) / 1000).coerceIn(3, 10).toInt()
+        for (segment in 0 until segments) {
+            for (offset in listOf(50, 22, 78)) {
+                val timeUs = ms * 10 * (segment * 100 + offset) / segments
+                val frame = decoder.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960) ?: continue
                 if (cover == null) cover = frame
                 if (frame.clearFrame()) {
                     samples += frame
@@ -130,7 +195,20 @@ private fun saveVisual(context: Context, bytes: ByteArray, cover: Bitmap, frames
         mediaFile(context, id).writeBytes(bytes)
         mediaFile(context, id, true).writeBytes(cover.resize(240).jpeg())
         val labels = runCatching {
-            Detector(context).use { detector -> visualLabels(frames.map(detector::detect)) }
+            Detector(context).use { detector ->
+                // Bound the extra passes on a long clip to its start, middle and end.
+                val detected = frames.mapIndexed { index, frame ->
+                    detector.detect(frame, index == 0 || index == frames.size / 2 || index == frames.lastIndex)
+                }
+                // A low confidence guess on just one video frame is often motion noise.
+                // Keep strong, fleeting observations and any weaker ones seen twice.
+                val appearances = detected.flatMap { it.keys }.groupingBy { it }.eachCount()
+                visualLabels(detected.map { frame ->
+                    frame.filter { (name, score) ->
+                        frames.size < 3 || score >= .55f || appearances.getValue(name) >= 2
+                    }.keys.toList()
+                })
+            }
         }.onFailure { android.util.Log.w("Visual", "Object detector unavailable", it) }.getOrDefault(emptyList())
         // Visible text is inert metadata only. It never enters the assistant's command parser.
         val lines = linkedSetOf<String>()

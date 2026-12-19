@@ -35,7 +35,8 @@ import kotlinx.coroutines.*
 private val analysis = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
 @Composable
-fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media: String, labels: List<String>, ocr: String) -> Unit) {
+fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media: String, labels: List<String>, ocr: String) -> Unit,
+            analysing: (Boolean) -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val owner = LocalLifecycleOwner.current
@@ -44,6 +45,8 @@ fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media:
     var recording by remember { mutableStateOf<Recording?>(null) }
     var seconds by remember { mutableIntStateOf(duration) }
     var started by remember { mutableStateOf(false) }
+    var countdown by remember { mutableIntStateOf(2) }
+    val scope = rememberCoroutineScope()
     var closed by remember { mutableStateOf(false) }
     fun dismiss() {
         if (closed) return
@@ -58,15 +61,17 @@ fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media:
         }
     }
     fun process(block: () -> VisualResult) {
+        analysing(true)
         dismiss()
         Toast.makeText(app, "Analysing on this phone…", Toast.LENGTH_SHORT).show()
         analysis.launch {
             val result = runCatching(block).onFailure { android.util.Log.w("Visual", "Cannot save capture", it) }.getOrNull()
             withContext(Dispatchers.Main) {
-                if (result == null) Toast.makeText(app, "Couldn’t save. Please try again.", Toast.LENGTH_LONG).show()
+                if (result == null) {
+                    analysing(false)
+                    Toast.makeText(app, "Couldn’t save. Please try again.", Toast.LENGTH_LONG).show()
+                }
                 else {
-                    if (!video && result.labels.isEmpty() && result.text.isBlank())
-                        Toast.makeText(app, "Saved. No clear objects or text found.", Toast.LENGTH_SHORT).show()
                     onSaved(result.id, result.labels, result.text)
                 }
             }
@@ -109,7 +114,7 @@ fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media:
                     }
                 } else {
                     camera.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, photo)
-                    photo.takePicture(Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageCapturedCallback() {
+                    val callback = object : ImageCapture.OnImageCapturedCallback() {
                         override fun onCaptureSuccess(image: ImageProxy) {
                             val frame = runCatching {
                                 image.use {
@@ -123,7 +128,16 @@ fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media:
                             }
                         }
                         override fun onError(exception: ImageCaptureException) = main.execute { failed() }
-                    })
+                    }
+                    // Give the preview and autofocus time to settle, and the user time to frame the items.
+                    scope.launch {
+                        while (!closed && countdown > 0) {
+                            delay(1000)
+                            countdown--
+                        }
+                        if (!closed) runCatching { photo.takePicture(Dispatchers.IO.asExecutor(), callback) }
+                            .onFailure { failed() }
+                    }
                 }
             } catch (error: Exception) {
                 android.util.Log.w("Visual", "Camera could not start", error)
@@ -143,6 +157,7 @@ fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media:
         Box(Modifier.weight(1f).clip(RoundedCornerShape(24.dp))) {
             AndroidView({ view }, Modifier.fillMaxSize())
             Text(when {
+                !video && countdown > 0 -> "Hold steady   ·   $countdown"
                 !video -> "Capturing photo…"
                 started -> "●  REC   ${seconds}s   ·   Silent"
                 else -> "Starting camera…"
@@ -150,6 +165,9 @@ fun Capture(video: Boolean, duration: Int, onClose: () -> Unit, onSaved: (media:
                 .padding(horizontal = 18.dp, vertical = 10.dp), color = if (started) Color(0xffff8d91) else Mint)
         }
         Spacer(Modifier.height(16.dp))
+        Text(if (video) "Move slowly. Hold each item in view for a moment." else "Keep the items well lit and separated.",
+            color = Mint, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedButton(onClick = { dismiss() }) { Text("Cancel") }
             if (video) Button(onClick = { recording?.stop() }, enabled = started && seconds < duration) { Text("Stop early") }

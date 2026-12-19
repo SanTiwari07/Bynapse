@@ -10,7 +10,7 @@ import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 /**
- * Plays a typed conversation through the real app and logs every reply.
+ * Plays a typed conversation and logs timing and routing only.
  * adb shell am start -n com.bynapse.app/.DemoActivity ; adb logcat -s BynapseDemo
  * Turns come from files/turns.txt if it exists, one per line. "!offline" and "!online" wait for the network to change.
  */
@@ -35,18 +35,23 @@ class DemoActivity : ComponentActivity() {
                     if (buddy.waitingQuestion != null && buddy.isOnline()) {
                         Thread.sleep(700)
                         val answered = CountDownLatch(1)
-                        runOnUiThread { buddy.answerWaiting { log("BACK ONLINE first=${it.firstSoundMs}ms | ${it.user} => ${it.reply?.text} (${it.reply?.note})"); answered.countDown() } }
+                        runOnUiThread {
+                            val started = buddy.answerWaiting {
+                                log("BACK ONLINE first=${it.firstSoundMs}ms route=${it.reply?.route}")
+                                answered.countDown()
+                            }
+                            if (!started) answered.countDown()
+                        }
                         answered.await()
                     }
                     continue
                 }
-                log("ASK $turn")
+                log("ASK")
                 val done = CountDownLatch(1)
                 runOnUiThread {
                     buddy.ask(turn) { line ->
                         val reply = line.reply!!
-                        log("${reply.route} first=${line.firstSoundMs}ms cloud=${reply.usedCloud} | $turn => ${reply.text}" +
-                            (reply.onScreenOnly?.let { " [screen: $it]" } ?: "") + (reply.note?.let { " ($it)" } ?: ""))
+                        log("${reply.route} first=${line.firstSoundMs}ms cloud=${reply.usedCloud} screenOnly=${reply.onScreenOnly != null}")
                         done.countDown()
                     }
                 }
@@ -55,7 +60,7 @@ class DemoActivity : ComponentActivity() {
                 buddy.hush()
                 Thread.sleep(LISTENING_MS)
             }
-            buddy.cloudLog.forEach { log("CLOUD ${it.kind} ₹" + "%.3f".format(it.costInr) + " ${it.latencyMs}ms ${it.modelVersion} ${it.outcome} SENT: ${it.payloadSent}") }
+            buddy.cloudLog.forEach { log("CLOUD ${it.kind} ₹" + "%.3f".format(it.costInr) + " ${it.latencyMs}ms") }
             log("₹%.3f, %d cloud calls. DONE".format(buddy.spentInr, buddy.cloudLog.size))
         }
     }

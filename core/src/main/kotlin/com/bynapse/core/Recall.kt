@@ -42,10 +42,28 @@ internal class Recall(private val memory: Memory) {
             return reply("$origin on $time. Here's the evidence.", found.map(Event::id), true)
         }
         VideoCommand.seconds(q)?.let { seconds ->
-            if (seconds == 0) return reply("Choose a duration from 1 to ${VideoCommand.MAX} seconds.")
-            return Reply("Recording for $seconds seconds.", Route.READ_SCENE, false, capture = "video", seconds = seconds)
+            if (seconds == 0) return reply(when (Language.of(q)) {
+                Language.HINDI -> "१ से ${VideoCommand.MAX} सेकंड तक का समय बताइए।"
+                Language.HINGLISH -> "1 se ${VideoCommand.MAX} second tak ka time batao."
+                else -> "Choose a duration from 1 to ${VideoCommand.MAX} seconds."
+            })
+            val line = when (Language.of(q)) {
+                Language.HINDI -> "$seconds सेकंड का वीडियो रिकॉर्ड कर रहा हूँ।"
+                Language.HINGLISH -> "$seconds second ka video record kar raha hoon."
+                else -> "Recording for $seconds seconds."
+            }
+            return Reply(line, Route.READ_SCENE, false, capture = "video", seconds = seconds, packingReview = VisualPacking.requested(q))
         }
-        if (takePhoto.containsMatchIn(q.removePrefix("hey buddy").trimStart(' ', ','))) return Reply("Opening the camera.", Route.READ_SCENE, false, capture = "photo")
+        val command = VideoCommand.command(q)
+        if (VideoCommand.permitsCapture(q) && (takePhoto.containsMatchIn(command) ||
+                (liveView.containsMatchIn(command) && !mediaReference.containsMatchIn(command)))) {
+            val line = when (Language.of(q)) {
+                Language.HINDI -> "फ़ोटो ले रहा हूँ।"
+                Language.HINGLISH -> "Photo le raha hoon."
+                else -> "Opening the camera."
+            }
+            return Reply(line, Route.READ_SCENE, false, capture = "photo", packingReview = VisualPacking.requested(q))
+        }
 
         val days = SpokenDate.past(q, memory.today())
         val dated = events.filter { days == null || it.date(memory.zone) in days }
@@ -65,7 +83,8 @@ internal class Recall(private val memory: Memory) {
             return reply(summary(selected), selected.asReversed().map(Event::id), true)
         }
         val seen = sighting.matchEntire(q)
-        if (seen != null || visualQuery.containsMatchIn(q)) {
+        val addItems = VisualPacking.addRequest(q)
+        if (seen != null || visualQuery.containsMatchIn(q) || VisualPacking.asksForList(q) || addItems) {
             val kind = when {
                 videoWord.containsMatchIn(q) -> "video"
                 photoWord.containsMatchIn(q) -> "photo"
@@ -74,12 +93,32 @@ internal class Recall(private val memory: Memory) {
             val captures = dated.filter { it.media.isNotBlank() && (kind == null || it.kind == kind) }
             val item = seen?.groupValues?.get(1)?.let(Personal::canonical)
             val pool = if ("last" in q || "latest" in q) captures.takeLast(1) else captures
-            val event = pool.lastOrNull { e -> item == null || e.labels.any { Personal.canonical(it) == item } }
-                ?: return reply("I don't know. I have no matching visual evidence.")
+            val event = if (addItems) pool.lastOrNull { it.id in last } else pool.lastOrNull { e -> item == null || e.labels.any { Personal.canonical(it) == item } }
+            fun localized(en: String, hi: String, mixed: String) = when (Language.of(q)) {
+                Language.ENGLISH -> en
+                Language.HINDI -> hi
+                Language.HINGLISH -> mixed
+            }
+            if (event == null) return reply(localized("I don't know. I have no matching visual evidence.",
+                "मुझे नहीं पता। कोई ऐसी फ़ोटो या वीडियो नहीं मिला।", "Mujhe nahi pata. Aisi photo ya video nahi mili."))
+            if (addItems && !event.isPrivate) {
+                val items = VisualPacking.candidates(event)
+                val changes = VisualPacking.additions(items, events)
+                if (items.isEmpty()) return reply(localized("I didn't recognise any packing items. Try a closer view.",
+                    "सामान साफ़ नहीं दिखा। थोड़ा पास से दिखाइए।", "Samaan saaf nahi dikha. Thoda paas se dikhao."), listOf(event.id))
+                if (changes.isEmpty()) return reply(localized("These items are already on your packing list.",
+                    "ये सामान पहले से पैकिंग लिस्ट में है।", "Yeh sab pehle se packing list mein hai."), listOf(event.id))
+                val added = memory.record(source, "Added from ${event.kind}", "packing", changes)
+                val names = changes.joinToString { it.item }
+                return reply(localized("Added $names to your packing list.", "पैकिंग लिस्ट में $names जोड़ दिया।",
+                    "Packing list mein $names add kar diya."), listOf(added.id, event.id))
+            }
             val answer = when {
-                event.isPrivate -> "I found a private ${event.kind}. You can review it on screen."
+                event.isPrivate -> localized("I found a private ${event.kind}. You can review it on screen.",
+                    "यह निजी है। इसे स्क्रीन पर देखिए।", "Yeh private hai. Ise screen par dekho.")
                 item != null -> "I have a ${event.kind} labelled $item."
-                else -> event.visualSummary()
+                event.labels.isEmpty() -> localized(event.visualSummary(), "कोई चीज़ साफ़ नहीं दिखी।", "Kuch saaf nahi dikha.")
+                else -> localized(event.visualSummary(), "मुझे ${event.labels.joinToString()} दिखे।", "Mujhe ${event.labels.joinToString()} dikhe.")
             }
             return reply(answer, listOf(event.id), q.startsWith("show"))
         }
@@ -121,18 +160,20 @@ internal class Recall(private val memory: Memory) {
 
     companion object {
         fun sensitiveTopic(q: String, parsed: Boolean = false) = Personal.isPersonal(q) || localVisual.containsMatchIn(q.lowercase()) ||
-            visualQuery.containsMatchIn(q.lowercase()) || sighting.matches(q.lowercase()) ||
+            visualQuery.containsMatchIn(q.lowercase()) || sighting.matches(q.lowercase()) || VisualPacking.asksForList(q) ||
             (!parsed && Personal.parse(q, emptyList())?.changes?.isNotEmpty() == true)
 
         private val possessive = Regex("""(?:^| )(?:my|our|mera|meri|mere|मेरा|मेरी|मेरे) """)
         private val pointer = Regex("""\b(?:that|it|those|these|them|this|there|the same)\b""")
         private val follow = Regex("how do you know(?: that)?|when did i (?:tell you|say) (?:that|this|it)|show (?:me )?(?:the |my )?(?:original memory|evidence)|tumhe kaise pata|maine kab bataya(?: tha)?|तुम्हें कैसे पता|मैंने कब बताया था")
-        private val takePhoto = Regex("""(?:^remember this(?: photo)?$|\b(?:take|click|capture|snap|shoot|remember|save) (?:a |the |this |one |ek |my )?(?:photo|picture|pic|snap|image|snapshot)\b|what (?:objects?|items?|things?) (?:can|do) you see|what (?:can|do) you see|what (?:objects?|items?|things?|is|are) (?:is |are )?(?:in front of|before|near) me|(?:photo|pic|picture) (?:khicho|khincho|lo|le lo|click karo|kheecho)|samne kya hai|saamne kya hai|^yeh? yaad rakho$|इसे याद रखो|फोटो (?:लो|खींचो)|सामने क्या है)""")
+        private val takePhoto = Regex("""^(?:remember this$|(?:take|click|capture|snap|shoot|remember|record|save) (?:a |an |the |this |one |ek |my )?(?:photo|picture|pic|snap|image|snapshot)|(?:ek |ye |yeh )?(?:photo|pic|picture|image) (?:khicho|khincho|lo|le lo|click karo|kheecho|kheencho)|yeh? yaad rakho|इसे याद रखो|(?:एक |ये |यह )?(?:फोटो|फ़ोटो|तस्वीर) (?:लो|खींचो|ले लो|क्लिक करो))(?=[ .!?।]|$)""")
+        private val liveView = Regex("""^(?:what (?:(?:objects?|items?|things?) )?(?:can|do) you see|what (?:objects?|items?|things?|is|are) (?:is |are )?(?:in front of|before|near) me|(?:identify|list|show|detect) (?:all )?(?:the )?(?:items|objects|things) (?:here|in front of me|you (?:can )?see)|saa?mne kya hai|सामने क्या है)(?=[ .!?।]|$)""")
+        private val mediaReference = Regex("""(?:^| )(?:photos?|pictures?|images?|videos?|recordings?|clips?|pics?|फोटो|फ़ोटो|तस्वीर|वीडियो)(?=[ .!?।]|$)""")
         private val about = Regex("(?:show me |find )?(?:all )?(?:my )?memories about (.+)")
         private val changed = Regex("what (?:did i change|changed)(?: today| yesterday| this week)?")
         private val sighting = Regex("(?:have you seen|did you see|did you recognise|did you recognize) (.+?)(?: in (?:my |the )?(?:last )?(?:photo|video|picture|recording))?")
-        private val videoWord = Regex("""\b(?:videos?|recordings?|record(?:ed)?)\b|वीडियो""")
-        private val photoWord = Regex("""\b(?:photos?|pictures?|images?)\b|फोटो""")
+        private val videoWord = Regex("""\b(?:videos?|clips?|recordings?|record(?:ed)?)\b|वीडियो""")
+        private val photoWord = Regex("""\b(?:photos?|pictures?|images?|pics?)\b|फोटो|फ़ोटो|तस्वीर""")
         private val visualQuery = Regex("""^(?:what (?:did i (?:show you|record)|(?:was|is|did you see) in .*(?:photo|picture|video|recording))|show me .*?(?:recording|video|photo|picture)|(?:kal|aaj) maine kya dikhaya|(?:कल|आज) मैंने क्या दिखाया)""")
         private val localVisual = Regex("""\b(?:my|last|this|that|original|yesterday's|my last) (?:photos?|videos?|recordings?|pictures?|images?|packing list)\b""")
     }

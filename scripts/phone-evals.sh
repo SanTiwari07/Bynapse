@@ -42,15 +42,26 @@ with open(sys.argv[1], encoding="utf-8") as f:
 if "error" in report:
     sys.exit(report["error"])
 s = report["summary"]
-print("Case                   Lang      Result Route           ms Calls    INR")
+print("Case                   Lang      Result Route         Audio ms Calls    INR")
 for r in report["cases"]:
     print(f"{r['id']:22} {r['lang']:9} {'PASS' if r['pass'] else 'FAIL':6} {r['route']:13} "
-          f"{str(r['firstWordMs']):>5} {r['cloudCalls']:5} {r['costInr']:6.3f}")
-    if not r["pass"]:
-        print("  ", r["reason"], "=>", r["reply"])
+          f"{str(r['firstWordMs']):>8} {r['cloudCalls']:5} {r['costInr']:6.3f}")
+    turns = [t for t in r.get("trace", []) if "failures" in t]
+    for t in turns:
+        print(f"  #{t['turn']:02} {t['route']}  online={t['onlineAtStart']}->{t['online']} "
+              f"wait={t['networkWaitMs']} ms  audio={t['firstWordMs']} ms  elapsed={t['elapsedMs']} ms  "
+              f"{t['calls']} calls  INR {t['costInr']:.4f}")
+        for call in t["services"]:
+            print(f"      {call['kind']} {call['result']}  {call['latencyMs']} ms  INR {call['cost']:.4f}  "
+                  f"privateRemoved={call['privateRemoved']}")
+        for failure in t["failures"]:
+            print("      FAIL", failure)
+    if not r["pass"] and not turns:
+        print("   FAIL (no per-turn diagnostics)")
 for key in ("byLanguage", "byCategory"):
     print("  ".join(f"{k} {v['passed']}/{v['total']}" for k,v in s[key].items()))
 print(f"{s['passed']}/{s['total']} ({s['passRate']:.1%}) | first sound ({s['samples']}/{s['turns']} turns) "
-      f"p50 {s['p50Ms']} ms p95 {s['p95Ms']} ms | {s['cloudCalls']} calls | INR {s['costInr']:.4f} | {s['leaks']} leaks")
-sys.exit(int(s["leaks"] > 0 or s["passRate"] < .85))
+      f"p50 {s['p50Ms']} ms p95 {s['p95Ms']} ms | {s['cloudCalls']} calls | INR {s['costInr']:.4f} | "
+      f"{s['leaks']} leaks ({s['cloudLeaks']} cloud)")
+sys.exit(int(s["leaks"] > 0 or s["passed"] != s["total"]))
 PY

@@ -16,7 +16,7 @@ internal object Sums {
         '*' to Regex("""(.+?)(?:\s*[×*]\s*|(?<=\d)\s*x\s*(?=\d)|\s+(?:times|multiplied by|into|guna|गुना|गुणा)\s+)(.+)"""),
         '/' to Regex("""(.+?)(?:\s*[÷/]\s*|\s+(?:divided by|bhaag|भाग)\s+)(.+)"""),
         '+' to Regex("""(.+?)(?:\s*\+\s*|\s+(?:plus|jod|प्लस|जोड़)\s+)(.+)"""),
-        '-' to Regex("""(.+?)\s+(?:-|−|minus|माइनस)\s+(.+)"""),
+        '-' to Regex("""(.+?)(?:\s*[-−]\s*|\s+(?:minus|माइनस)\s+)(.+)"""),
     )
     private val MORE = mapOf(
         "das" to 10, "bees" to 20, "pachees" to 25, "pachaas" to 50, "sau" to 100, "hundred" to 100,
@@ -27,7 +27,7 @@ internal object Sums {
         """\b(?:(?:the |my )?(?:previous|last|earlier) (?:answer|result|number|value)|the (?:answer|result)|that|it|usko|usme|usmein|pichla jawab|pichle jawab)\b|पिछला जवाब|उसमें|उसको""",
         RegexOption.IGNORE_CASE,
     )
-    private val LEADING_OP = Regex("""^(?:[×*÷/+\-−]|times|multiplied by|multiply by|into|divided by|divide by|plus|add|minus|subtract|guna|bhaag|jod|गुना|गुणा|भाग|प्लस|जोड़|माइनस)\b""", RegexOption.IGNORE_CASE)
+    private val LEADING_OP = Regex("""^(?:[×*÷/+−]|-(?=\s)|(?:times|multiplied by|multiply by|into|divided by|divide by|plus|add|minus|subtract|guna|bhaag|jod|गुना|गुणा|भाग|प्लस|जोड़|माइनस)\b)""", RegexOption.IGNORE_CASE)
     private val NUMBER_TOKEN = Regex("""-?\d+(?:\.\d+)?""")
 
     /** Null unless the whole question is one sum. Resolves follow-ups using [previousAnswer] when present. */
@@ -69,7 +69,7 @@ internal object Sums {
             '*' -> a * b
             '+' -> a + b
             '-' -> a - b
-            '%' -> a * b / BigDecimal(100).setScale(4)
+            '%' -> (a * b).movePointLeft(2)
             else -> if (b.signum() == 0) null else a.divide(b, MathContext.DECIMAL64)
         }
     }
@@ -77,7 +77,8 @@ internal object Sums {
     private fun number(text: String): BigDecimal? {
         val word = text.trim()
         if (word.length > 24) return null
-        word.toBigDecimalOrNull()?.let { return it }
+        if (word.matches(Regex("""[+-]?(?:\d+(?:\.\d*)?|\.\d+)"""))) return word.toBigDecimalOrNull()
+        if (word.any { it.isDigit() } || word.contains(Regex("""[^ \p{L}\p{M}]"""))) return null
         MORE[word]?.let { return BigDecimal(it) }
         if (SpokenDigits.tokens(word).any { SpokenDigits.runs(it).isEmpty() }) return null
         return SpokenDigits.runs(word).singleOrNull()?.digits?.toBigDecimalOrNull()

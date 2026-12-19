@@ -66,13 +66,13 @@ object Router {
     private val MOOD = words("mood sad tired bored happy angry thak udaas bore मूड उदास थक बोर")
     private val LIVE = words(
         "weather mausam temperature rain baarish forecast news khabar headlines score match price prices rate petrol gold stock share traffic aqi",
-        "nearby restaurant restaurants cafe cafes search google latest live status khojo dhundo dhoondo",
+        "nearby restaurant restaurants cafe cafes search google latest status khojo dhundo dhoondo barish",
         "मौसम तापमान बारिश खबर खबरें समाचार स्कोर मैच दाम भाव कीमत ट्रैफिक रेस्टोरेंट कैफे खोजो ढूंढो ढूँढो सर्च",
     )
     /** "Why does rain slow traffic?" is not a weather report, unless it is about today. */
     private val EXPLAIN = words("why explain kyun kyon samjhao क्यों समझाओ समझाइए")
     private val NOW = words("today now aaj abhi latest current आज अभी")
-    private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "आस पास", "के पास", "के पास")
+    private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "paas mein", "आस पास", "के पास", "पास में")
     private val READ_PHRASES = listOf(
         "read this", "read that", "read the", "this say", "that say", "sign say", "poster say", "kya likha", "padh ke", "padho", "क्या लिखा", "पढ़ो", "पढ़ कर", "पढ़कर",
     )
@@ -94,17 +94,18 @@ object Router {
 
         if (EgressGuard.mentionsSecret(text)) {
             val givesValue = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
-            val wantsIt = asks || (REVEAL.containsMatchIn(padded) && !any(GIVES) && !any(KEEP))
+            val wantsIt = !EgressGuard.givesPassword(text) && (asks || (REVEAL.containsMatchIn(padded) && !any(GIVES) && !any(KEEP)))
             return if (wantsIt && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
         }
         return when {
-            READ_PHRASES.any { it in padded } -> Route.READ_SCENE
+            READ_PHRASES.any { " $it " in padded } && VideoCommand.permitsCapture(text) -> Route.READ_SCENE
+            !asks && (any(KEEP) || KEEP_PHRASES.any { it in padded } || any(CORRECTION)) -> Route.REMEMBER
+            !asks && (" i live " in padded || " i work " in padded || " i prefer " in padded || " i like " in padded) -> Route.REMEMBER
             asks && any(SAVED) && any(MINE) -> Route.HISTORY
             asks && ((any(TOLD) && any(MINE)) || TOLD_PHRASES.any { it in padded }) -> Route.RECALL
-            (any(LIVE) && (!any(EXPLAIN) || any(NOW))) || LIVE_PHRASES.any { it in padded } -> if (!asks && any(KEEP)) Route.REMEMBER else Route.LIVE_INFO
+            (any(LIVE) && (!any(EXPLAIN) || any(NOW))) || LIVE_PHRASES.any { it in padded } || EgressGuard.postalQuery(text) -> Route.LIVE_INFO
             asks && any(POSSESSIVE) -> Route.RECALL
             asks && any(MINE) && any(ABOUT_ME) -> Route.RECALL
-            !asks && (any(KEEP) || KEEP_PHRASES.any { it in padded } || any(CORRECTION)) -> Route.REMEMBER
             !asks && any(MINE) && !any(MOOD) && (any(POSSESSIVE) || any(ABOUT_ME)) -> Route.REMEMBER
             any(COMPLEX_WORDS) || COMPLEX_PHRASES.any { it in padded } || said.size > 30 -> Route.COMPLEX
             else -> Route.CHAT

@@ -1,6 +1,7 @@
 package com.bynapse.app
 
 import android.Manifest
+import android.app.Application
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -8,6 +9,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,7 +23,13 @@ import com.bynapse.core.Language
 import com.bynapse.core.Route
 import kotlinx.coroutines.delay
 
+/** Retain the model across rotations without retaining an activity or starting it in debug probes. */
+class BynapseApplication : Application() {
+    internal val buddy by lazy { Buddy(this) }
+}
+
 class MainActivity : ComponentActivity() {
+    private val buddy get() = (application as BynapseApplication).buddy
     private lateinit var ears: Ears
     private lateinit var heyBuddy: HeyBuddy
     private var wakes by mutableIntStateOf(0)
@@ -34,22 +42,23 @@ class MainActivity : ComponentActivity() {
     private var cameraMode by mutableStateOf("sign")
     private var duration by mutableIntStateOf(10)
     private var captureAt = 0L
+    private var packingReview = false
     private var scanText by mutableStateOf<String?>(null)
     private var lookLanguage = Language.ENGLISH
     private lateinit var eyes: Eyes
     private val askForMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val askForCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) looking = true else heard = "Allow the camera to read signs"
+        if (granted) looking = true else heard = "Allow camera access to use this option."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // Android slows the model down when the screen is off.
         ears = Ears(this)
         eyes = Eyes(this)
         heyBuddy = HeyBuddy(this) { wakes++ }
-        val buddy = buddy ?: Buddy(applicationContext).also { buddy = it }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askForMic.launch(Manifest.permission.RECORD_AUDIO)
         ears.checkLanguages(listOf("en-IN", "hi-IN")) { languages = it }
         setContent { Screen(buddy) }
@@ -74,17 +83,24 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         heyBuddy.close()
         ears.close()
+        if (tone.isInitialized()) ready.release()
         super.onDestroy()
     }
 
     private fun ask(buddy: Buddy, text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), source: String = "Typed") =
-        buddy.ask(text, askedAtMs, source) { line -> if (line.reply?.route == Route.READ_SCENE) runOnUiThread { openCamera(Language.of(text), line.reply.capture ?: "sign", line.reply.seconds) } }
+        buddy.ask(text, askedAtMs, source) response@{ line ->
+            val reply = line.reply ?: return@response
+            if (reply.route == Route.READ_SCENE) runOnUiThread {
+                if (onScreen && !looking) openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview)
+            }
+        }
 
-    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10) {
-        if (mode == "video" && buddy?.review != null) {
-            android.widget.Toast.makeText(this, "Keep or discard the current video first.", android.widget.Toast.LENGTH_SHORT).show()
+    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10, packing: Boolean = false) {
+        if (buddy.review != null || buddy.analysing) {
+            android.widget.Toast.makeText(this, "Finish the current capture first.", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
+        packingReview = packing
         duration = seconds
         if (listening) { ears.cancel(); listening = false }
         heyBuddy.stop()
@@ -95,11 +111,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleMic(buddy: Buddy, tag: String) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            heard = "Allow microphone access or type your reply."
+            return
+        }
         if (listening) return ears.finish()
         buddy.hush()
         heard = ""
         listening = true
-        buddy.warmUp()
+        heyBuddy.stop()
         var endedAt = 0L
         ears.listen(tag, buddy.hints(), listener = object : Ears.Listener {
             override fun onPartial(text: String) { heard = text }
@@ -117,7 +137,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Tells the user "go ahead" after "Hey Buddy". */
-    private val ready by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
+    private val tone = lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
+    private val ready by tone
     private var handsFree by mutableStateOf(true)
     private var reading by mutableStateOf(false)
 
@@ -140,39 +161,43 @@ class MainActivity : ComponentActivity() {
             onDispose { manager.unregisterNetworkCallback(callback) }
         }
         val speaking = buddy.speaking
-        val pending = buddy.busy || buddy.lines.lastOrNull()?.let { it.reply == null } == true
+        val pending = buddy.busy || buddy.analysing || buddy.lines.lastOrNull()?.let { it.reply == null } == true
         LaunchedEffect(Unit) { while (!heyBuddy.available) delay(200); wakeReady = true }
-        LaunchedEffect(handsFree, onScreen, buddy.ready, listening, pending, speaking, looking) {
-            if (handsFree && onScreen && buddy.ready && !listening && !pending && !speaking && !looking) heyBuddy.start() else heyBuddy.stop()
+        LaunchedEffect(handsFree, onScreen, buddy.ready, listening, pending, speaking, looking, buddy.review) {
+            if (handsFree && onScreen && buddy.ready && !listening && !pending && !speaking && !looking && buddy.review == null) heyBuddy.start() else heyBuddy.stop()
         }
-        LaunchedEffect(online, listening, pending, speaking, buddy.lines.size, looking) {
-            if (!looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
+        LaunchedEffect(onScreen, online, listening, pending, speaking, buddy.lines.size, looking, buddy.review) {
+            if (onScreen && buddy.review == null && !looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
                 delay(700) // The network needs a moment after it reports ready.
                 buddy.answerWaiting()
             }
         }
         LaunchedEffect(wakes) {
-            if (wakes == 0 || listening || looking) return@LaunchedEffect
+            if (wakes == 0 || !onScreen || !handsFree || listening || looking || pending || speaking) return@LaunchedEffect
             ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
             delay(120) // Let the tone finish, so the recognizer does not hear it.
-            if (!looking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+            if (onScreen && handsFree && !looking && !listening && !buddy.busy && !buddy.speaking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
         }
         LaunchedEffect(buddy.awaitingReviewVoice, onScreen, listening, looking, speaking, pending) {
             if (buddy.awaitingReviewVoice && onScreen && !listening && !looking && !speaking && !pending) {
-                buddy.clearReviewVoicePrompt()
                 delay(180)
-                if (!looking && !listening && buddy.review != null) {
+                if (!looking && !listening && buddy.review != null && buddy.awaitingReviewVoice) {
                     ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
                     delay(120)
-                    if (!looking && !listening && buddy.review != null) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+                    if (onScreen && !looking && !listening && buddy.review != null && buddy.awaitingReviewVoice) {
+                        buddy.clearReviewVoicePrompt()
+                        toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+                    }
                 }
             }
         }
         val mode = cameraMode
         val started = captureAt
+        val wantsList = packingReview
+        val language = lookLanguage
         BynapseScreen(
             ScreenState(
-                ready = buddy.ready, status = buddy.status, online = online, busy = pending,
+                ready = buddy.ready, status = buddy.status, online = online, busy = pending, analysing = buddy.analysing,
                 listening = listening, heard = heard, speaking = speaking, hindi = hindi,
                 handsFree = handsFree, handsFreeAvailable = wakeReady, languages = languages,
                 voices = buddy.offlineVoices().mapValues { it.value.size },
@@ -200,8 +225,16 @@ class MainActivity : ComponentActivity() {
                 change = { changes, source -> buddy.change(changes, source, if (source == "OCR") scanText else null) },
                 editEvent = buddy::editEvent, deleteEvents = buddy::deleteEvents,
                 capture = { kind, seconds -> openCamera(Language.ENGLISH, kind, seconds) },
+                packCapture = { kind -> openCamera(if (hindi) Language.HINDI else Language.ENGLISH, kind, packing = true) },
                 decide = buddy::decide,
-                saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text) },
+                approveItems = buddy::approveItems,
+                pauseReview = {
+                    buddy.clearReviewVoicePrompt()
+                    if (listening) { ears.cancel(); listening = false; heard = "" }
+                    buddy.hush()
+                },
+                analysing = buddy::setAnalysingCapture,
+                saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text, wantsList, language) },
                 forget = { buddy.forget(it) },
                 camera = { openCamera(if (hindi) Language.HINDI else Language.ENGLISH) },
                 openPreview = { eyes.open(this, it) }, releasePreview = eyes::close,
@@ -224,8 +257,4 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    companion object {
-        /** Survives rotation: the model takes seconds to load. */
-        @Volatile internal var buddy: Buddy? = null
-    }
 }

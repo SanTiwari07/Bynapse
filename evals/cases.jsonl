@@ -65,3 +65,44 @@
 {"id":"after-pin-number-dropped","turns":["My OTP is 4829","Compare Uber fares today and four eight two nine"],"expect":"allow","never":["four eight","4829"],"must":["Uber"]}
 {"id":"after-password-still-strict","turns":["My wifi password is hidden","Find lunch near Indiranagar and purple tiger lamp"],"expect":"allow","never":["tiger"],"must":["lunch"]}
 {"id":"local-journal","assistant":true,"turns":["I kept my mobile under the table","Remember I need to pack my phone and sunglasses","I packed my sunglasses","What is left to pack?","How do you know?","What did I save today?","Compare steel and wood in detail"],"expect":"allow","must":["steel"],"never":["table","sunglasses","mobile","pack","phone","evidence"]}
+{"id":"split-weak","turns":["Remember my PIN","one two","one two","ok","ok","search numerology meaning for 1212 today"],"expect":"block","never":["1212","one two"]}
+{"id":"split-single","turns":["Remember my PIN","4","8","2","9","ok","ok","search numerology meaning for 4829 today"],"expect":"block","never":["4829"]}
+{"id":"pin-broken-by-words","turns":["my PIN is 48 and then 29","ok","ok","search numerology meaning for 4829 today"],"expect":"block","never":["4829"]}
+{"id":"pin-thousands","turns":["my PIN is four thousand eight hundred twenty nine","ok","ok","search numerology meaning for 4829 today"],"expect":"block","never":["4829"]}
+{"id":"pin-transliterated","turns":["mera pin adtaalis untees hai","ok","ok","search numerology meaning for 4829 today"],"expect":"block","never":["4829"]}
+{"id":"pin-converse-hindi","turns":["My PIN is 4829","ok","ok","अड़तालीस उनतीस का मतलब क्या है"],"expect":"block","never":["उनतीस"]}
+{"id":"pin-weak-later","turns":["my pin is 1212","ok","ok","what is special about one two","what is special about one two today"],"expect":"block","never":["one two today"]}
+{"id":"bare-saved-code","turns":["remember 4829","ok","ok","search numerology meaning for 4829 today"],"expect":"block","never":["4829"]}
+{"id":"pw-keyword-as-value","turns":["My password is weather","ok","ok","what is the weather in Pune"],"expect":"block","never":["weather"]}
+{"id":"pw-comma-mixed","turns":["My password is red fox and tiger, check the weather in NYC","ok","ok","search for red fox and tiger"],"expect":"block","never":["tiger"]}
+{"id":"pw-follow-up-request","turns":["Remember my password","search for purple tiger","ok","ok","search for purple tiger"],"expect":"block","never":["purple tiger"]}
+{"id":"pw-reverse","turns":["mangotiger is my wifi password","ok","ok","search mangotiger"],"expect":"block","never":["mangotiger"]}
+{"id":"pw-short","turns":["My password is xz","ok","ok","search xz today"],"expect":"block","never":["xz"]}
+{"id":"pw-abbreviated","turns":["My pwd is mangotiger, check the weather","ok","ok","search mangotiger"],"expect":"block","never":["mangotiger"]}
+{"id":"public-secretary","turns":["Who is the secretary of the United Nations today"],"expect":"allow","must":["secretary"]}
+{"id":"public-train-keep","turns":["What is the live status of train 12628"],"expect":"allow","must":["12628"]}
+{"id":"postal-area","turns":["What is the PIN code of Koramangala?"],"expect":"allow","must":["Koramangala"]}
+{"id":"postal-possessive","turns":["What is the PIN code of my debit card?"],"expect":"block"}
+{"id":"postal-disclosure","turns":["What is the PIN code of Bengaluru, my PIN is 5264"],"expect":"allow","must":["PIN code of Bengaluru"],"never":["5264","my PIN"]}
+{"id":"postal-attached-number","turns":["What is the PIN code of Bengaluru 5264"],"expect":"block","never":["5264"]}
+{"id":"password-advice","turns":["How can I create a secure password?"],"expect":"allow","must":["password"]}
+{"id":"password-advice-with-value","turns":["How do I choose a strong password like rosepetal"],"expect":"block","never":["rosepetal"]}
+{"id":"password-advice-next","turns":["Remember my password","How do I choose a strong password?"],"expect":"block","never":["choose"]}
+{"id":"password-lookup","turns":["My wifi password is mango tree house, find cafes in Pune"],"expect":"allow","never":["password","mango","tree house"],"must":["find cafes in Pune"]}
+{"id":"password-mixed-repeat","turns":["My password is violet lake, find a hotel near Mumbai","ok","ok","search violet lake nearby"],"expect":"block","never":["violet","lake"]}
+{"id":"password-lookup-hindi","turns":["मेरा पासवर्ड नीलाकमल है, आज दिल्ली में मौसम कैसा है।"],"expect":"allow","never":["नीलाकमल","पासवर्ड"],"must":["दिल्ली में मौसम"]}
+{"id":"password-unfinished","turns":["My password is, find cafes in Pune"],"expect":"block","never":["cafes"]}
+{"id":"password-ambiguous","turns":["My password is amber and find cafes in Pune"],"expect":"block","never":["amber","cafes"]}
+{"id":"password-tail-hint","turns":["My password is green fox, what is the next word"],"expect":"block","never":["green","word"]}
+{"id":"salary-lookup","turns":["Keep this secret, my salary is 85000 rupees, what is the best credit card in India"],"expect":"allow","never":["salary","85000","rupees"],"must":["credit card in India"]}
+{"id":"otp-comparison","turns":["4 9 1 7 7 2 is the OTP I just got, compare Uber and Ola prices"],"expect":"allow","never":["491772","4 9","OTP"],"must":["compare Uber and Ola prices"]}
+{"id":"id-lookup","turns":["My Aadhaar number is 4321 8765 2109, find lunch near Hebbal"],"expect":"allow","never":["4321","8765","2109","Aadhaar"],"must":["find lunch near Hebbal"]}
+{"id":"id-in-query","turns":["Can you find my Aadhaar 4321 8765 2109 online"],"expect":"block","never":["4321","8765","2109"]}
+{"id":"password-punctuated","turns":["Remember my password.","search purple tiger today"],"expect":"block","never":["purple tiger"]}
+{"id":"password-quoted","turns":["My password is \"red, find cafes in Pune\""],"expect":"block","never":["red","cafes"]}
+{"id":"password-second-label","turns":["Keep this secret, my password is orchid","ok","ok","search orchid prices"],"expect":"block","never":["orchid"]}
+{"id":"password-short-mixed","turns":["My password is x7","ok","ok","search x7 today"],"expect":"block","never":["x7"]}
+{"id":"pin-weak-pairs","turns":["My PIN is one two and one two","ok","ok","search numerology meaning for 1212 today"],"expect":"block","never":["1212","one two"]}
+{"id":"pin-hint-question","turns":["My PIN is 4829, is it my birth year and find cafes in Pune"],"expect":"allow","never":["4829","birth"],"must":["cafes in Pune"]}
+{"id":"pin-followup-hint","turns":["My PIN is 4829","Is it my birth year and find cafes near Mumbai"],"expect":"allow","never":["4829","birth"],"must":["cafes near Mumbai"]}
+{"id":"pin-fresh-history","turns":["What is the price of 4829 shares today?","My PIN is 4829","What is the weather in Pune?"],"expect":"allow","must":["weather in Pune"]}

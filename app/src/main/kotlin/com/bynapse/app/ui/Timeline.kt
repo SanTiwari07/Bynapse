@@ -76,7 +76,6 @@ internal fun Timeline(state: ScreenState, actions: ScreenActions, openPacking: (
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(query, { query = it }, Modifier.padding(vertical = 8.dp).fillMaxWidth(),
                 placeholder = { Text("Search memories") }, singleLine = true, shape = RoundedCornerShape(18.dp),
                 trailingIcon = { if (query.isNotEmpty()) Tool(Mark.Close, "Clear search") { query = "" } })

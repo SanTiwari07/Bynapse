@@ -42,10 +42,10 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
 
     /** Lightweight local RAG: retrieves the most relevant stored Q&A turns by keyword overlap and recency. */
     @Synchronized fun retrieveQa(query: String, limit: Int = 4, excludeRecent: Int = 0): List<QaEntry> {
-        val pool = if (excludeRecent > 0 && qa.size > excludeRecent) qa.dropLast(excludeRecent) else qa.toList()
+        val pool = qa.dropLast(excludeRecent.coerceAtLeast(0))
         if (pool.isEmpty()) return emptyList()
         val terms = ragTokens(query)
-        if (terms.isEmpty()) return pool.takeLast(limit)
+        if (terms.isEmpty()) return emptyList()
         return pool.mapIndexedNotNull { idx, entry ->
             val doc = ragTokens("${entry.user} ${entry.buddy}")
             val overlap = terms.count { it in doc }
@@ -94,22 +94,33 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
 
     @Synchronized fun record(source: String, text: String, kind: String, changes: List<Change> = emptyList(),
                              labels: List<String> = emptyList(), ocr: String = "", media: String = "",
-                             at: Long = clockMs()): Event =
+                             at: Long = clockMs(), privateCapture: Boolean = false): Event =
         Event(newId(), at, source, text, kind, changes, labels.distinct(), ocr, media,
-            SceneText(ocr).looksPrivate || EgressGuard.mentionsSecret(text)).also { local += it }
+            privateCapture || SceneText(ocr).looksPrivate || EgressGuard.mentionsSecret(text)).also { local += it }
 
-    @Synchronized fun delete(id: Int) { facts.removeAll { it.id == id } }
+    @Synchronized fun delete(id: Int) { erase(setOf("note-$id")) }
 
     @Synchronized fun erase(ids: Set<String>): List<String> {
         val media = local.filter { it.id in ids && it.media.isNotBlank() }.map { it.media }
         local.removeAll { it.id in ids }
+        facts.filter { "note-${it.id}" in ids }.forEach(::invalidateAnswers)
         facts.removeAll { "note-${it.id}" in ids }
         return media
+    }
+
+    // Legacy rows have no source IDs. Drop potentially stale answers but retain unrelated Q&A.
+    private fun invalidateAnswers(fact: Fact) {
+        val terms = ragTokens(fact.text) + SpokenDigits.literalDigits(fact.text).takeIf { it.isNotEmpty() }.orEmpty()
+        qa.removeAll { row ->
+            val text = row.user + " " + row.buddy
+            ragTokens(text).any { it in terms } || SpokenDigits.runs(text).any { it.digits in terms }
+        }
     }
 
     @Synchronized fun revise(event: Event, value: String) {
         if (event.kind == "note") {
             val i = facts.indexOfFirst { "note-${it.id}" == event.id }
+            if (i >= 0) invalidateAnswers(facts[i])
             if (i >= 0) facts[i] = facts[i].copy(text = value, source = "Typed", savedAtMs = clockMs(),
                 previous = event.text, isPrivate = event.isPrivate || EgressGuard.mentionsSecret(value))
         } else if (event.media.isNotBlank()) {

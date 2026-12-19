@@ -9,8 +9,11 @@
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
     </queries>
     <application
+        android:name=".BynapseApplication"
         android:allowBackup="false"
-        android:icon="@drawable/ic_bynapse"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="Bynapse"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <uses-native-library android:name="libOpenCL.so" android:required="false" />

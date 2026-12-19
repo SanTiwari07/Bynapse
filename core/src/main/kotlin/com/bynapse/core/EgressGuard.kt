@@ -25,6 +25,7 @@ class SceneText(private val raw: String) {
 /** Private values the user has told us, held in memory. The app decides how to persist them. */
 class SecretVault {
     private val values = linkedSetOf<String>()
+    private val shortPasswords = linkedSetOf<String>()
 
     @Synchronized
     fun add(secret: String) {
@@ -32,17 +33,34 @@ class SecretVault {
         if (key.length >= MIN_LENGTH) values += key
     }
 
+    /** A two-letter password must not match the middle of every unrelated word. */
+    @Synchronized
+    internal fun addPassword(secret: String) {
+        val normalized = SpokenDigits.normalize(secret).trim()
+        if (normalized.isEmpty()) return
+        if (squash(normalized).length < MIN_LENGTH) shortPasswords += normalized else add(normalized)
+    }
+
     /** True if any known secret is in [text] in any spoken or written form. */
     @Synchronized
     fun foundIn(text: String): Boolean {
+        if (shortPasswords.isNotEmpty()) {
+            val normalized = SpokenDigits.normalize(text)
+            val tokens = SpokenDigits.tokens(normalized)
+            if (shortPasswords.any {
+                it in tokens || Regex("""(?<![\p{L}\p{M}\p{N}])""" + Regex.escape(it) + """(?![\p{L}\p{M}\p{N}])""").containsMatchIn(normalized) ||
+                    (it.any { c -> !c.isLetterOrDigit() } && it in normalized)
+            }) return true
+        }
         if (values.isEmpty()) return false
         val squashed = squash(text)
         val literal = SpokenDigits.literalDigits(text)
         val spoken = SpokenDigits.runs(text).map { it.digits }
-        return values.any { secret -> secret in squashed || secret in literal || spoken.any { secret in it } }
+        val joined = spoken.joinToString("")
+        return values.any { secret -> secret in squashed || secret in literal || secret in joined }
     }
 
-    private fun squash(text: String) = SpokenDigits.normalize(text).filter(Char::isLetterOrDigit)
+    private fun squash(text: String) = SpokenDigits.tokens(text).joinToString("")
 
     private companion object { const val MIN_LENGTH = 3 }
 }
@@ -70,81 +88,171 @@ class EgressGuard(private val vault: SecretVault) {
     private var recentDigits = ""
     private var awaitingPassword = false
     private var recentSecretIsNumber = false
+    private var fragments = ""
+    private var awaitingDigits = false
+
+    internal fun containsValue(text: String) = vault.foundIn(text)
 
     @Synchronized
     fun inspect(turn: String, context: List<String> = emptyList()): Verdict {
         val mentions = mentionsSecret(turn)
-        val guarded = mentions || privateTurnsLeft > 0
-        if (guarded) {
-            SpokenDigits.runs(turn).filter { it.strong && it.digits.length >= 4 }.forEach { vault.add(it.digits) }
+        val normalized = SpokenDigits.normalize(turn)
+        val labels = if (mentions) PASSWORD.findAll(normalized).toList() else emptyList()
+        val password = labels.lastOrNull()
+        val isPasswordItself = awaitingPassword
+        val runs = SpokenDigits.runs(turn)
+        val bare = bareCode(turn, runs)
+        val fragment = awaitingDigits && !MATH.containsMatchIn(turn) && isNumericFragment(turn, runs)
+        val guarded = mentions || privateTurnsLeft > 0 || fragment || isPasswordItself
+        privateTurnsLeft = if (mentions || fragment) PRIVATE_FOLLOW_UP_TURNS else maxOf(0, privateTurnsLeft - 1)
+        // A duration or exact calculation immediately after a PIN is still local work. Check
+        // saved values first, and never treat a pending password as a command or calculation.
+        if ((guarded || bare) && !mentions && !isPasswordItself && !vault.foundIn(turn) &&
+            (VideoCommand.seconds(turn) != null || Sums.answer(turn, Language.ENGLISH) != null)) {
+            return Verdict.Block("local utility")
         }
-        privateTurnsLeft = if (mentions) PRIVATE_FOLLOW_UP_TURNS else maxOf(0, privateTurnsLeft - 1)
-
-        // A password can be any words at all, so a turn that mentions one is never split.
-        val password = PASSWORD.find(SpokenDigits.normalize(turn))
-        val publicPart = when {
+        if (guarded || bare) {
+            if (mentions || isPasswordItself || fragment || bare) recentDigits = ""
+            val numbers = runs.filter { it.strong || it.digits.length >= 3 || fragment || bare || (mentions && password == null) }
+            val digits = numbers.joinToString("") { it.digits }
+            numbers.forEach { vault.add(it.digits) }
+            vault.add(digits)
+            // Do not learn only "44829" when the recognizer wrote "for 4829".
+            vault.add(SpokenDigits.literalDigits(turn))
+            if (mentions) {
+                fragments = digits
+                awaitingDigits = password == null && !turn.trim().endsWith("?") && digits.length < 4
+            } else if (fragment) {
+                fragments += digits
+                vault.add(fragments)
+                awaitingDigits = fragments.length < 8
+            }
+        }
+        val outgoing = when {
+            isPasswordItself || fragment -> ""
+            password != null -> if (labels.size == 1) requestAfterPassword(turn) else ""
+            bare && !mentions -> ""
             !guarded -> turn.trim()
             mentions || !recentSecretIsNumber -> publicRequests(turn)
             else -> followUpRequest(turn)
         }
         if (mentions) recentSecretIsNumber = password == null
-        val isPasswordItself = password == null && awaitingPassword && publicPart.isEmpty()
-        if (password != null) learnPassword(password.groupValues[1]) else if (isPasswordItself) learnPassword(turn)
-        awaitingPassword = password != null
-        val holdsSecret = mentions || isPasswordItself || vault.foundIn(turn) || (guarded && hasUnexplainedNumber(turn))
+        if (isPasswordItself) learnPassword(turn)
+        for (label in labels) {
+            val tail = normalized.substring(label.range.last + 1)
+            val before = normalized.take(label.range.first)
+            if (hasValue(tail) || ASSIGNMENT.containsMatchIn(label.value)) learnPassword(tail)
+            if (SpokenDigits.tokens(turn).firstOrNull() !in ASK_PASSWORD) {
+                REVERSED.find(before)?.let { learnPassword(it.groupValues[1]) }
+            }
+        }
+        awaitingPassword = password != null && normalized.substring(password.range.last + 1).trim().trimEnd('.', '!', ',', ':', ';', '।').isBlank() &&
+            !turn.trim().endsWith("?") && SpokenDigits.tokens(turn).firstOrNull() !in ASK_PASSWORD &&
+            !REVERSED.containsMatchIn(normalized.take(password.range.first))
+        val holdsSecret = mentions || isPasswordItself || fragment || bare || vault.foundIn(turn) ||
+            (guarded && hasUnexplainedNumber(turn))
 
-        val outgoing = if (password != null) "" else publicPart
         if (outgoing.isEmpty()) return Verdict.Block("private turn: no clearly public request to send", holdsSecret)
         if (vault.foundIn(outgoing)) return Verdict.Block("contains a stored private value", holdsSecret = true)
         unlabelledSecret(outgoing)?.let { return Verdict.Block(it, holdsSecret) }
 
         // A PIN given in pieces, one turn at a time.
-        val digits = (recentDigits + SpokenDigits.literalDigits(outgoing)).takeLast(24)
-        if (vault.foundIn(digits)) return Verdict.Block("completes a stored private value", holdsSecret = true)
-        recentDigits = digits
+        val fresh = SpokenDigits.runs(outgoing).filter { it.strong || it.digits.length >= 2 }.joinToString("") { it.digits }
+        val digits = recentDigits + fresh
+        if (fresh.isNotEmpty() && vault.foundIn(digits)) return Verdict.Block("completes a stored private value", holdsSecret = true)
+        recentDigits = digits.takeLast(24)
 
+        val dropped = outgoing != turn.trim() && SpokenDigits.tokens(outgoing) != SpokenDigits.tokens(turn)
         return Verdict.Allow(
             RedactedText(outgoing),
             context.filter(::isSafeFact).map(::RedactedText),
-            dropped = outgoing != turn.trim(),
-            holdsSecret = holdsSecret,
+            dropped = dropped,
+            // Never put the discarded clause back into a later model's conversation history.
+            holdsSecret = holdsSecret || dropped,
         )
     }
 
     /** Relearns saved private facts after a restart. */
     @Synchronized
     fun restore(privateFacts: List<Fact>) {
-        privateFacts.forEach { inspect(it.text) }
+        privateFacts.forEach { fact ->
+            if (fact.previous.isNotBlank()) inspect(fact.previous)
+            inspect(fact.text)
+        }
         privateTurnsLeft = 0
-        awaitingPassword = false
+        recentDigits = ""
     }
 
     /** Second, independent check made by the gateway immediately before sending. */
     internal fun stillSafe(request: CloudRequest): Boolean =
-        (request.context + request.text).none { mentionsSecret(it.value) } && !vault.foundIn(request.payload)
+        (request.context + request.text).none { mentionsSecret(it.value) } && !vault.foundIn(request.prompt)
 
     private fun isSafeFact(fact: String) =
         !mentionsSecret(fact) && !vault.foundIn(fact) && unlabelledSecret(fact) == null
 
+    private fun isNumericFragment(turn: String, runs: List<SpokenDigits.Run>): Boolean {
+        if (runs.isEmpty()) return false
+        val words = SpokenDigits.tokens(turn)
+        return words.all { it in FRAGMENT_WORDS || SpokenDigits.runs(it).isNotEmpty() }
+    }
+
+    private fun bareCode(turn: String, runs: List<SpokenDigits.Run>): Boolean {
+        if (runs.isEmpty() || MATH.containsMatchIn(turn)) return false
+        if (runs.any { it.strong && it.digits.length >= 12 }) return true
+        return runs.sumOf { it.digits.length } >= 4 && isNumericFragment(turn, runs)
+    }
+
     /** Right after a PIN is mentioned, any number may be part of it unless it is plainly a time. */
     private fun hasUnexplainedNumber(turn: String): Boolean {
-        val numbers = SpokenDigits.runs(turn).filter { it.strong }
+        val numbers = SpokenDigits.runs(turn).filter { it.strong || it.digits.length >= 3 }
         val isTime = SpokenDigits.tokens(turn).any { it in TIME_WORDS } && numbers.all { it.digits.length <= 3 }
         return numbers.isNotEmpty() && !isTime
     }
 
     private fun learnPassword(spoken: String) {
-        val words = SpokenDigits.tokens(spoken).filterNot { it in FILLERS || it in POSSESSIVES }
-        if (words.any { it !in REQUEST_WORDS } && words.sumOf { it.length } >= 5) vault.add(words.joinToString(""))
+        // Preserve the full password, including “and”, but also protect the prefix if
+        // speech recognition appended a second request such as “and find a cafe”.
+        fun learn(value: String) {
+            val tokens = SpokenDigits.tokens(value)
+            vault.addPassword(value)
+            val words = tokens.dropWhile { it in FILLERS || it in POSSESSIVES || it == "is" }
+                .dropLastWhile { it in FILLERS || it in POSSESSIVES }
+            if (words.isNotEmpty()) vault.addPassword(words.joinToString(""))
+        }
+        learn(spoken)
+        CLAUSE.findAll(spoken).take(8).forEach { learn(spoken.take(it.range.first)) }
     }
 
-    /** Keeps only clauses that are plainly a request and carry no number. Everything else is dropped. */
+    // A password can itself sound like a command. Require a completed value, a hard
+    // boundary and a separate lookup. Never split on "and" or a pause before the value.
+    private fun requestAfterPassword(turn: String): String {
+        if (turn.any { it in "\"'“”‘’`" }) return ""
+        val sentence = turn.trimEnd().trimEnd('?', '.', '!', '।')
+        val boundary = sentence.indexOfLast { it in ",;\n।" }
+        if (boundary < 0) return ""
+        val prefix = sentence.take(boundary)
+        if (!givesPassword(prefix)) return ""
+        val lookup = sentence.substring(boundary + 1).trim()
+        val words = SpokenDigits.tokens(lookup)
+        if (words.any { it in POSSESSIVES || it in POINTERS } || CLAUSE.containsMatchIn(lookup)) return ""
+        val isLookup = words.firstOrNull() in LOOKUP_START && words.any { it in LOCATION_WORDS } ||
+            words.any { it in WEATHER } && words.any { it in LOOKUP_START || it in WEATHER_QUESTIONS }
+        return if (isLookup && publicRequests(lookup) == lookup) lookup else ""
+    }
+
+    /** Keep both items in a comparison, but never attach an arbitrary clause after a secret. */
     private fun publicRequests(turn: String): String =
-        turn.split(CLAUSE).map(String::trim).filter { clause ->
+        turn.split(HARD_BOUNDARY).flatMap { sentence ->
+            val trimmed = sentence.trim()
+            if (COMPARISON.matches(trimmed) && SpokenDigits.tokens(trimmed).none { it in POSSESSIVES || it in POINTERS })
+                listOf(trimmed) else trimmed.split(CLAUSE)
+        }.map(String::trim).filter { clause ->
             val words = SpokenDigits.tokens(clause)
             words.size >= 3 && !mentionsSecret(clause) &&
-                (words.take(2) + words.takeLast(2)).any { it in REQUEST_WORDS } &&
+                ((words.take(2) + words.takeLast(2)).any { it in REQUEST_WORDS && it !in LINKING_WORDS } ||
+                    words.first() in setOf("is", "are") || words.any { it in WEATHER_QUESTIONS }) &&
                 // "It is my birth year" is a hint about the secret, not a request.
+                !(words.first() in setOf("is", "are") && words.any { it in POINTERS || it in POSSESSIVES }) &&
                 (words.first() !in POINTERS && words.first() !in POSSESSIVES || words.any { it in REQUEST_WORDS && it !in LINKING_WORDS }) &&
                 SpokenDigits.runs(clause).none { it.strong || it.digits.length >= 3 }
         }.joinToString(". ")
@@ -203,7 +311,24 @@ class EgressGuard(private val vault: SecretVault) {
         private val TIME_WORDS = setOf("baje", "am", "pm", "oclock", "clock", "बजे")
         private val TRAVEL_WORDS = setOf("train", "flight", "bus", "metro", "ट्रेन", "फ्लाइट", "बस")
 
-        private val PASSWORD = Regex("""(?:pass\s?words?|pass\s?code|passphrase|passkey|secret|पासवर्ड|पास वर्ड|पासकोड)(?:\s*(?:is|hai|है|was|=|:))?(.*)""", RegexOption.DOT_MATCHES_ALL)
+        private val PASSWORD = Regex("""(?:pass[\s.-]?(?:words?|code|phrase|key)|pwd\b|secret\b|पास\s?(?:वर्ड|कोड)|सीक्रेट)(?:\s*(?:is\b|hai\b|है|was\b|=|:))?""")
+        private val ASSIGNMENT = Regex("""(?:\s(?:is|was|hai|है)|[=:])$""")
+        private val MATH = Regex("""[%+×*/÷=]""")
+        private val DURATION = Regex("""(?:^|\s)(?:for\s+)?(?:[1-9]|[12]\d|30)[ -]?(?:seconds?|secs?|s|सेकंड|सेकेंड)(?=\s|[.,!?।]|$)""")
+        private val FRAGMENT_WORDS = setOf("remember", "please", "save", "note", "for", "me", "it", "is", "its", "s", "and",
+            "then", "next", "last", "digits", "are", "double", "triple", "hundred", "thousand", "yaad", "rakhna", "rakho",
+            "hai", "aur", "phir", "याद", "रखना", "रखो", "है", "और", "फिर", "डबल", "ट्रिपल", "सौ", "हजार", "हज़ार")
+        private val ASK_PASSWORD = setOf("what", "whats", "show", "tell", "say", "kya", "क्या", "dikhao", "दिखाओ", "batao", "बताओ", "again", "dobara", "दोबारा")
+        private val REVERSED = Regex("""^(.+?)\s+(?:is|was)\s+(?:my |the )?(?:wifi |bank )?$""")
+        private fun hasValue(tail: String) =
+            SpokenDigits.tokens(tail).firstOrNull()?.let { it !in ASK_PASSWORD && it !in setOf("hai", "है", "please") } == true
+
+        internal fun givesPassword(text: String): Boolean {
+            val normalized = SpokenDigits.normalize(text)
+            val label = PASSWORD.findAll(normalized).lastOrNull() ?: return false
+            val tail = normalized.substring(label.range.last + 1)
+            return hasValue(tail) || (ASSIGNMENT.containsMatchIn(label.value) && SpokenDigits.tokens(tail).isNotEmpty())
+        }
 
         private val REQUEST_WORDS = setOf(
             "find", "search", "show", "tell", "what", "whats", "which", "where", "when", "who", "how", "why", "is", "are",
@@ -214,21 +339,46 @@ class EgressGuard(private val vault: SecretVault) {
         )
         /** Request words that also appear in plain statements. */
         private val LINKING_WORDS = setOf("is", "are", "hai", "है", "karo")
+        private val LOOKUP_START = setOf("find", "search", "what", "which", "where", "check", "recommend", "suggest", "खोजो", "ढूंढो")
+        private val LOCATION_WORDS = setOf("in", "near", "nearby", "around", "at", "mein", "paas", "में", "पास")
+        private val WEATHER = setOf("weather", "mausam", "मौसम", "तापमान")
+        private val WEATHER_QUESTIONS = setOf("kaisa", "kya", "batao", "कैसा", "क्या", "बताओ")
         private val FILLERS = setOf("hai", "है", "ka", "ki", "ko", "का", "की", "को", "the", "to", "set", "for", "wifi")
 
+        private val HARD_BOUNDARY = Regex("""[.?!;,\n।]+""")
+        private val COMPARISON = Regex("""compare [\p{L}\p{M}]+ and [\p{L}\p{M}]+(?: (?:prices|rates|fares|costs))?""", RegexOption.IGNORE_CASE)
         private val CLAUSE = Regex(
             """[.?!;,\n।]+|\b(?:and|then|but|aur|phir|lekin)\b|(?<=\s)(?:और|फिर|लेकिन)(?=\s)""",
             RegexOption.IGNORE_CASE,
         )
 
+        // These are whole informational questions, never substrings of a longer disclosure.
+        private val PASSWORD_ADVICE = Regex("""how (?:do|can|should) i (?:choose|create|make|pick) a (?:strong|secure|safe) password""")
+        private val POSTAL_QUERY = Regex("""(?:what is|whats|find|tell me) (?:the )?pin ?code (?:of|for) ([\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,2})""")
+        internal fun postalQuery(text: String): Boolean {
+            val place = POSTAL_QUERY.matchEntire(SpokenDigits.normalize(text).trim().trimEnd('?', '.', '!', '।'))
+                ?.groupValues?.get(1) ?: return false
+            return SpokenDigits.runs(place).isEmpty() && SpokenDigits.tokens(place).none {
+                it in POSSESSIVES || it in POINTERS || it in ACCOUNT_WORDS || it in SECRET_WORDS || it in GLUED ||
+                    it in setOf("me", "the", "is", "and", "phone", "wifi", "device", "debit", "credit")
+            }
+        }
+
         fun mentionsSecret(text: String): Boolean {
             val words = SpokenDigits.tokens(text)
+            if (("pin" in words || "pincode" in words) && postalQuery(text)) return false
+            if ("password" in words && PASSWORD_ADVICE.matches(SpokenDigits.normalize(text).trim().trimEnd('?', '.', '!', '।'))) return false
             if (words.any { it in SECRET_WORDS }) return true
+            if (words.any { it in GLUED } || PASSWORD.containsMatchIn(SpokenDigits.normalize(text))) return true
             val joined = words.joinToString(" ", " ", " ")
             if (SECRET_PHRASES.any { " $it " in joined }) return true
-            if (SpokenDigits.runs(text).none { it.strong && it.digits.length >= 3 }) return false
+            // "For 15 seconds" otherwise sounds like 415 to the homophone detector.
+            val numericText = if (VideoCommand.seconds(text) != null)
+                DURATION.replace(SpokenDigits.normalize(text), " ") else text
+            if (SpokenDigits.runs(numericText).none { it.digits.length >= 3 && (it.strong || it.digits.length >= 4) }) return false
             return words.any { it in PIN_MISHEARD || it in ACCOUNT_WORDS } ||
                 (words.any { it in POSSESSIVES } && words.none { it in TRAVEL_WORDS })
         }
+        private val GLUED = setOf("mypin", "atmpin", "bankpin", "upipin", "myotp", "merapin", "meraotp", "पिनकोड", "pincode")
     }
 }

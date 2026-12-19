@@ -2,6 +2,7 @@ package com.bynapse.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import android.graphics.Matrix
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -56,7 +57,7 @@ class Eyes(private val context: Context) {
     }
 
     private fun luma(picture: Bitmap): IntArray {
-        val small = Bitmap.createScaledBitmap(picture, LUMA_WIDTH, LUMA_WIDTH * picture.height / picture.width, true)
+        val small = picture.scale(LUMA_WIDTH, (LUMA_WIDTH * picture.height / picture.width).coerceAtLeast(1))
         val pixels = IntArray(small.width * small.height)
         small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
         return IntArray(pixels.size) { i -> pixels[i].let { (299 * (it shr 16 and 255) + 587 * (it shr 8 and 255) + 114 * (it and 255)) / 1000 } }

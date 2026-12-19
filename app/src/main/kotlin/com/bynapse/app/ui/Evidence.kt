@@ -45,12 +45,14 @@ internal fun Evidence(state: ScreenState, actions: ScreenActions, ids: List<Stri
     }
     val first = evidence.firstOrNull() ?: return
     var open by remember(ids, expanded) { mutableStateOf(expanded) }
-    Column(Modifier.padding(top = 8.dp).fillMaxWidth().tile().animateContentSize().padding(14.dp)) {
+    val plain = first.kind == "note" && !open
+    val surface = if (plain) Modifier else Modifier.tile().padding(14.dp)
+    Column(Modifier.padding(top = 4.dp).fillMaxWidth().animateContentSize().then(surface)) {
         if (first.kind == "packing" && !first.isPrivate) {
             Column(Modifier.clickable(role = Role.Button, onClick = openPacking).padding(bottom = 8.dp)) {
                 PackProgress(remember(state.events) { Personal.packing(state.events) })
             }
-        } else if (!open) {
+        } else if (!open && !plain) {
             if (!first.isPrivate && first.media.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MediaView(first.media, first.kind == "video", false)
@@ -62,7 +64,7 @@ internal fun Evidence(state: ScreenState, actions: ScreenActions, ids: List<Stri
             } else Text(if (first.isPrivate) "Private memory" else first.title, color = Mint,
                 fontWeight = FontWeight.Medium)
         }
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }.heightIn(min = 44.dp),
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }.heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Glyph(Mark.History, Cyan, 18.dp)
             Text("How do you know?", Modifier.weight(1f).padding(start = 8.dp), color = Cyan,
@@ -87,6 +89,7 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
     var editing by remember(event) { mutableStateOf(false) }
     var deleting by remember(event) { mutableStateOf(false) }
     var viewing by remember(event) { mutableStateOf(false) }
+    var packing by remember(event) { mutableStateOf(false) }
     var open by remember(event) { mutableStateOf(inline) }
     val focus = LocalWindowInfo.current.isWindowFocused
     var revealed by remember(event) { mutableStateOf(false) }
@@ -141,6 +144,9 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
                     Text("Previously · ${earlier.stamp()}", color = Steel, fontSize = 13.sp)
                     Text(earlier.text, color = Muted)
                 }
+                if (visual && !event.isPrivate) {
+                    TextButton({ packing = true }) { Text("Add to packing list") }
+                }
                 if (event.ocr.isNotBlank()) {
                     Text("Text in image", Modifier.padding(top = 8.dp), color = Steel, fontSize = 14.sp)
                     Text(event.ocr, Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()), color = Ice)
@@ -163,6 +169,13 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
                 Spacer(Modifier.weight(1f))
                 Tool(Mark.Delete, "Delete memory") { deleting = true }
             }
+        }
+    }
+    if (packing && !event.isPrivate) {
+        val names = com.bynapse.core.VisualPacking.candidates(event)
+        ItemsEditor("", Personal.packing(events), { packing = false }, names.joinToString("\n")) {
+            actions.change(it, event.source)
+            openPacking()
         }
     }
     if (viewing) Dialog(onDismissRequest = { viewing = false }) {

@@ -19,14 +19,14 @@ import com.bynapse.core.*
 import java.util.Locale
 
 @Composable
-internal fun PrivateText(value: String) {
+internal fun PrivateText(value: String, label: String = "Show message") {
     var shown by remember(value) { mutableStateOf(false) }
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) { if (!focused) shown = false }
     Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { shown = !shown }
         .heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph(Mark.Lock, Cyan, 19.dp)
-        Text(if (shown && focused) "$value\nTap to hide" else "Tap to show", Modifier.padding(start = 8.dp),
+        Text(if (shown && focused) "$value\nTap to hide" else label, Modifier.padding(start = 8.dp),
             color = Cyan, fontSize = 17.sp, lineHeight = 25.sp)
     }
 }
@@ -81,14 +81,14 @@ private fun Exchange(line: Line, hidden: Boolean, state: ScreenState, actions: S
             }
         }
         val reply = line.reply ?: return@Column
-        Text(reply.text, Modifier.padding(top = 14.dp), fontSize = 19.sp, lineHeight = 29.sp)
-        reply.onScreenOnly?.let { PrivateText(it) }
-        val tint = if (reply.usedCloud) Cyan else Mint
+        Text(reply.text, Modifier.padding(top = 14.dp), fontSize = 17.sp, lineHeight = 26.sp)
+        reply.onScreenOnly?.let { PrivateText(it, "Show answer") }
+        val tint = Muted
         Row(Modifier.padding(top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(if (reply.usedCloud) Mark.Cloud else Mark.Phone, tint, 18.dp)
+            Glyph(if (reply.usedCloud) Mark.Cloud else Mark.Phone, tint, 15.dp)
             val source = if (reply.usedCloud) "Cloud" else "On phone"
             val time = line.firstSoundMs?.let { "%.2f s".format(Locale.US, it / 1000.0) } ?: "—"
-            Text("$source  ·  first word $time", Modifier.padding(start = 6.dp), color = tint, fontSize = 15.sp,
+            Text("$source  ·  first audio $time", Modifier.padding(start = 6.dp), color = tint, fontSize = 13.sp,
                 fontWeight = FontWeight.Medium)
         }
         if (reply.evidence.isNotEmpty()) Evidence(state, actions, reply.evidence, reply.expanded, openPacking)
@@ -101,19 +101,17 @@ internal fun CloudLog(s: ScreenState) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
-            Text("Cloud log", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+            Meter(s)
             Text(when (s.cloudLog.size) {
                 0 -> "No cloud calls this chat"
                 1 -> "1 call this chat"
                 else -> "${s.cloudLog.size} calls this chat"
             }, Modifier.padding(top = 4.dp), color = Muted)
-            Text("₹%.3f / ₹1.00".format(Locale.US, s.spentInr), Modifier.padding(top = 6.dp),
-                fontSize = 25.sp, lineHeight = 32.sp, color = Cyan, fontWeight = FontWeight.Medium)
             val kept = privacy(s).dropLast(1).count { it }
             if (kept > 0) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Glyph(Mark.Lock, Mint, 20.dp)
                 Text(if (kept == 1) "1 private turn stayed on this phone" else "$kept private turns stayed on this phone",
-                    Modifier.padding(start = 8.dp), color = Mint, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    Modifier.padding(start = 8.dp), color = Mint, fontSize = 15.sp)
             }
         }
         items(s.cloudLog.asReversed()) { call ->
@@ -123,10 +121,15 @@ internal fun CloudLog(s: ScreenState) {
                         Modifier.weight(1f), color = Cyan, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                     Text("₹%.3f".format(Locale.US, call.costInr), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Text(call.modelVersion, color = Muted)
+                if (call.modelVersion != "none") Text(call.modelVersion, color = Muted)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                Text("Sent", color = Muted, fontSize = 14.sp)
-                Text(call.payloadSent.substringAfterLast('\n'), Modifier.padding(top = 3.dp, bottom = 10.dp), fontSize = 21.sp, lineHeight = 30.sp)
+                if (call.payloadSent.isEmpty()) {
+                    Text("No prompt sent", Modifier.padding(bottom = 8.dp), color = Muted)
+                } else {
+                    Text("Sent", color = Muted, fontSize = 14.sp)
+                    Text(call.payloadSent.substringAfterLast('\n'), Modifier.padding(top = 3.dp, bottom = 10.dp),
+                        fontSize = 17.sp, lineHeight = 25.sp)
+                }
                 if ('\n' in call.payloadSent) {
                     Text("Sent as context", color = Muted, fontSize = 14.sp)
                     Text(call.payloadSent.substringBeforeLast('\n'), Modifier.padding(top = 3.dp, bottom = 10.dp), color = Muted, fontSize = 15.sp, lineHeight = 22.sp)
