@@ -39,6 +39,8 @@ enum class Route {
     LIVE_INFO,
     /** Hard enough to be worth a cloud call when there is a network. */
     COMPLEX,
+    /** "What does this sign say?" Opens the camera. The text is read out and goes no further. */
+    READ_SCENE,
     /** Everything else: the on-phone model. */
     CHAT,
 }
@@ -67,6 +69,9 @@ object Router {
         "मौसम तापमान बारिश खबर खबरें समाचार स्कोर मैच दाम भाव कीमत ट्रैफिक रेस्टोरेंट कैफे खोजो ढूंढो ढूँढो सर्च",
     )
     private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "आस पास", "के पास", "के पास")
+    private val READ_PHRASES = listOf(
+        "read this", "read that", "read the", "this say", "that say", "sign say", "poster say", "kya likha", "padh ke", "padho", "क्या लिखा", "पढ़ो", "पढ़ कर", "पढ़कर",
+    )
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
 
@@ -81,6 +86,7 @@ object Router {
             return if (asks && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
         }
         return when {
+            READ_PHRASES.any { it in padded } -> Route.READ_SCENE
             asks && any(SAVED) && any(MINE) -> Route.HISTORY
             asks && any(TOLD) && any(MINE) -> Route.RECALL
             any(LIVE) || LIVE_PHRASES.any { it in padded } -> if (!asks && any(KEEP)) Route.REMEMBER else Route.LIVE_INFO

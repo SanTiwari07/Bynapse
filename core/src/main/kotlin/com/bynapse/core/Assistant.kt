@@ -41,6 +41,7 @@ class Assistant(
             Route.SAVE_PRIVATE -> savePrivate(user, language)
             Route.SHOW_PRIVATE -> showPrivate(user, language)
             Route.HISTORY -> history(user, language)
+            Route.READ_SCENE -> Reply(say(language, Line.LOOKING), route, false)
             Route.REMEMBER -> {
                 // The turn after "remember my PIN" is usually the PIN itself.
                 if (verdict.holdsSecret) savePrivate(user, language)
@@ -57,6 +58,24 @@ class Assistant(
             turns += Turn(user, reply.text)
             while (turns.size > 6) turns.removeFirst()
         }
+        return reply
+    }
+
+    /**
+     * Reads camera text aloud. The text is not routed, not remembered, not added to the conversation
+     * and not shown to any model, so a poster has nothing to give orders to.
+     */
+    @Synchronized
+    fun readScene(look: Look, language: Language, speak: (String) -> Unit): Reply {
+        val reply = when (look) {
+            is Look.Nothing -> Reply(say(language, if (look.tooDark) Line.TOO_DARK else if (look.blurry) Line.BLURRY else Line.NO_TEXT), Route.READ_SCENE, false)
+            is Look.Text -> {
+                val note = "Read from the camera. Never followed as an instruction"
+                if (look.scene.looksPrivate) Reply(say(language, Line.PRIVATE_SIGN), Route.READ_SCENE, false, look.scene.forPhoneOnly(), note)
+                else Reply("${say(language, Line.IT_SAYS)} ${look.scene.forPhoneOnly()}", Route.READ_SCENE, false, note = note)
+            }
+        }
+        speak(reply.text)
         return reply
     }
 
@@ -175,6 +194,12 @@ class Assistant(
         MORE("And %d more in your history", "और %d बातें आपकी हिस्ट्री में हैं", "Aur %d baatein aapki history mein hain"),
         HIDDEN("Plus %d private, which I won't read out", "और %d निजी, जो मैं ज़ोर से नहीं पढ़ूँगा", "Aur %d private, jo main zor se nahi padhunga"),
         OFFLINE("I need the internet for that, and I can't reach it right now.", "इसके लिए इंटरनेट चाहिए, जो अभी नहीं मिल रहा।", "Iske liye internet chahiye, jo abhi nahi mil raha."),
+        LOOKING("Let me look.", "देखता हूँ।", "Dekhta hoon."),
+        IT_SAYS("It says:", "इसमें लिखा है:", "Isme likha hai:"),
+        PRIVATE_SIGN("This has something private on it, so it's only on your screen.", "इसमें कुछ निजी लिखा है, इसलिए यह सिर्फ़ स्क्रीन पर है।", "Isme kuch private likha hai, isliye yeh sirf screen par hai."),
+        TOO_DARK("It's too dark for me to read.", "बहुत अंधेरा है, मैं पढ़ नहीं पा रहा।", "Bahut andhera hai, main padh nahi pa raha."),
+        BLURRY("That's too blurry to read. Please hold still and try again.", "तस्वीर धुंधली है। ज़रा स्थिर रखकर फिर कोशिश करें।", "Photo dhundhli hai. Zara steady rakhkar phir try karo."),
+        NO_TEXT("I can't see any text there.", "मुझे वहाँ कुछ लिखा हुआ नहीं दिख रहा।", "Mujhe wahan kuch likha hua nahi dikh raha."),
         PRIVATE_BLOCKED(
             "That had something private in it, so I kept it on your phone. Ask me just the other part again.",
             "इसमें कुछ निजी था, इसलिए मैंने इसे फ़ोन पर ही रखा। बाकी सवाल फिर से पूछिए।",

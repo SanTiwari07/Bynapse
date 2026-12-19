@@ -16,6 +16,8 @@ import com.bynapse.core.CloudLogEntry
 import com.bynapse.core.CostMeter
 import com.bynapse.core.EgressGuard
 import com.bynapse.core.Fact
+import com.bynapse.core.Language
+import com.bynapse.core.Look
 import com.bynapse.core.Memory
 import com.bynapse.core.PhoneModel
 import com.bynapse.core.Reply
@@ -99,6 +101,18 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         lines.clear()
         spentInr = 0.0
         cloudLog = emptyList()
+    }
+
+    /** Reads out what the camera saw. */
+    fun readScene(look: Look, language: Language, onDone: (Line) -> Unit = {}) {
+        hushed = false
+        lines += Line("📷", null, null)
+        val index = lines.lastIndex
+        worker.execute {
+            val line = Line("📷", assistant.readScene(look, language) { if (!hushed) mouth.say(it) }, null)
+            if (index < lines.size) lines[index] = line
+            onDone(line)
+        }
     }
 
     /** [askedAtMs] is when the user stopped talking, from SystemClock.elapsedRealtime. */

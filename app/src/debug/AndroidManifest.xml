@@ -2,5 +2,6 @@
     <application>
         <activity android:name=".BenchActivity" android:exported="true" />
         <activity android:name=".DemoActivity" android:exported="true" />
+        <activity android:name=".SensesActivity" android:exported="true" />
     </application>
 </manifest>

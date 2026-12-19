@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
@@ -32,7 +33,8 @@ class Ears(private val context: Context) {
 
     val available: Boolean get() = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
-    fun listen(languageTag: String, listener: Listener) {
+    /** [recording] replaces the microphone with 16 kHz mono PCM, for repeatable tests. */
+    fun listen(languageTag: String, recording: ParcelFileDescriptor? = null, listener: Listener) {
         stop()
         if (!available) return listener.onError("This phone has no on-device speech recognition")
         recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context).apply {
@@ -56,7 +58,14 @@ class Ears(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
-            startListening(intent(languageTag))
+            startListening(intent(languageTag).apply {
+                if (recording != null) {
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, recording)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
+                }
+            })
         }
     }
 
