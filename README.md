@@ -62,7 +62,7 @@ Each line of a case file is one conversation:
 
 ## Cost
 
-`CostMeter` reserves the worst-case price before each cloud call and refuses the call if the chat would pass ₹0.95. Prices are the published paid rates on 19 December 2026, converted at ₹93 to the dollar. Free tiers are ignored.
+`CostMeter` reserves the worst-case price before each cloud call and refuses the call if the chat would pass ₹0.98. Prices are the published paid rates on 19 December 2026, converted at ₹93 to the dollar. Free tiers are ignored.
 
 ## Repository
 

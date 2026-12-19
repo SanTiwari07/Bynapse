@@ -33,7 +33,7 @@ object Rates {
 }
 
 /** Reserves the worst case before a call, so a chat cannot drift past the limit and find out later. */
-class CostMeter(val limitInr: Double = 0.95) {
+class CostMeter(val limitInr: Double = 0.98) {
     private var settled = 0.0
     private var held = 0.0
 
@@ -66,6 +66,12 @@ class CostMeter(val limitInr: Double = 0.95) {
         held += worstCaseInr
         return Hold(worstCaseInr)
     }
+
+    /** Live voice is the expensive part, so it must leave something for cheaper answers later in the chat. */
+    @Synchronized
+    fun canAffordLive(worstCaseInr: Double = 0.48) = settled + held + worstCaseInr + KEEP_FOR_LATER_INR <= limitInr
+
+    private companion object { const val KEEP_FOR_LATER_INR = 0.12 }
 
     @get:Synchronized
     val spentInr: Double get() = settled

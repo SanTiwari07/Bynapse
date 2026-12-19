@@ -72,6 +72,7 @@ class CloudGateway(
         val transport = transports[kind] ?: return CloudResult.StayLocal("no $kind service configured")
         val request = CloudRequest(kind, allowed.text, allowed.context, web?.text?.take(WEB_LIMIT))
         if (!guard.stillSafe(request)) return CloudResult.StayLocal("blocked by the final privacy check")
+        if (kind == CloudKind.LIVE && !meter.canAffordLive(worstCaseInr)) return CloudResult.StayLocal("live voice would use up the chat budget")
         val hold = meter.reserve(worstCaseInr) ?: return CloudResult.StayLocal("chat budget reached")
 
         val start = clockMs()

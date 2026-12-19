@@ -160,6 +160,11 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         if (!hushed) mouth.say(sentence)
     }
 
+    /** Call when the user starts to talk. */
+    fun warmUp() { if (isOnline() && meter.canAffordLive()) cloud.warmUp() }
+
+    fun networkLost() = cloud.coolDown()
+
     val waitingQuestion: String? get() = assistant.waitingQuestion
 
     /** Call when the network is back: says the answer that had to wait, without being asked again. */

@@ -42,11 +42,12 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     val transports: Map<CloudKind, CloudTransport> = buildMap {
         if (BuildConfig.GEMINI_API_KEY.isNotEmpty()) {
-            put(CloudKind.LIVE, CloudTransport(::live))
-            put(CloudKind.TEXT, CloudTransport(::text))
+            put(CloudKind.LIVE, CloudTransport { unlessRefused { live(it) } })
+            put(CloudKind.TEXT, CloudTransport { unlessRefused { text(it) } })
         }
         val free = FreeSources { call(Request.Builder().url(it).build()) }
         put(CloudKind.SEARCH, CloudTransport { request ->
+            warmUp()
             when {
                 free.isWeather(request) -> free.weather(request)
                 BuildConfig.BRAVE_API_KEY.isNotEmpty() -> brave(request)
@@ -104,54 +105,115 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
         return CloudReply(lines.joinToString("\n").ifEmpty { "No results found." }, searchInr, source)
     }
 
+    /** One connection to the live voice. Setup carries no user data, so it can be opened before there is a question. */
+    private inner class LiveSession : WebSocketListener() {
+        val openedAt = System.currentTimeMillis()
+        val ready = CompletableFuture<Unit>()
+        @Volatile var onMessage: (JSONObject) -> Unit = {}
+        @Volatile var onEnd: (Throwable) -> Unit = {}
+        private val socket = http.newWebSocket(
+            Request.Builder().url(LIVE_URL).header("x-goog-api-key", BuildConfig.GEMINI_API_KEY).build(), this)
+        @Volatile var ended = false
+            private set
+
+        fun send(text: String) = socket.send(text)
+        fun close() { socket.close(1000, null) }
+
+        override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send(GeminiLive.setup(LIVE_VOICE)) }
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            try {
+                val message = JSONObject(text)
+                if (message.has("setupComplete")) ready.complete(Unit) else onMessage(message)
+            } catch (e: Exception) { end(e) }
+        }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+            end(if (response?.code in 400..499) RefusedException("HTTP ${response?.code}") else t)
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) =
+            end(if (code == 1000) IOException("closed") else RefusedException("$code $reason".take(80)))
+
+        private fun end(cause: Throwable) {
+            ended = true
+            ready.completeExceptionally(cause)
+            onEnd(cause)
+        }
+    }
+
+    @Volatile private var warm: LiveSession? = null
+
+    /** Opens the live voice connection while the user is still talking, which saves about half a second. */
+    @Synchronized
+    fun warmUp() {
+        if (BuildConfig.GEMINI_API_KEY.isEmpty() || System.currentTimeMillis() < refusedUntil) return
+        val old = warm
+        if (old != null && !old.ended && System.currentTimeMillis() - old.openedAt < WARM_MS) return
+        old?.close()
+        warm = LiveSession()
+    }
+
+    /** Call when the network goes away: a connection from before a tunnel is dead but does not say so. */
+    @Synchronized
+    fun coolDown() {
+        warm?.close()
+        warm = null
+        http.connectionPool.evictAll()
+    }
+
+    @Synchronized
+    private fun takeSession(): LiveSession {
+        val ready = warm?.takeIf { !it.ended && System.currentTimeMillis() - it.openedAt < WARM_MS }
+        warm = null
+        return ready ?: LiveSession()
+    }
+
+    /** After a refusal, such as a used-up quota, stop asking for a while instead of slowing every answer down. */
+    @Volatile private var refusedUntil = 0L
+
+    private fun <T> unlessRefused(send: () -> T): T {
+        if (System.currentTimeMillis() < refusedUntil) throw NotSentException("the cloud model refused a call recently")
+        return try { send() } catch (e: RefusedException) {
+            refusedUntil = System.currentTimeMillis() + REFUSED_MS
+            throw e
+        }
+    }
+
     /** Text in, speech out. The microphone is never streamed. */
     private fun live(request: CloudRequest): CloudReply {
         stopped = false
+        val session = takeSession()
+        try { session.ready.get(NO_ANSWER_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {
+            session.close()
+            throw e.cause as? RefusedException ?: NotSentException("live voice did not connect", e)
+        }
         val done = CompletableFuture<CloudReply>().also { answer = it }
         val sound = PcmPlayer(onFirstSound, onSpeaking).also { player = it }
         val transcript = StringBuilder()
         var inputTokens: Int? = null
         var thinkingTokens: Int? = null
-        var turnSent = false
         val lastMessage = AtomicLong(System.currentTimeMillis())
-        val socket = http.newWebSocket(
-            Request.Builder().url(LIVE_URL).header("x-goog-api-key", BuildConfig.GEMINI_API_KEY).build(),
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send(GeminiLive.setup(LIVE_VOICE)) }
-                override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    try { handle(webSocket, JSONObject(text)) } catch (e: Exception) { done.completeExceptionally(e) }
-                }
 
-                private fun handle(socket: WebSocket, message: JSONObject) {
-                    lastMessage.set(System.currentTimeMillis())
-                    if (message.has("setupComplete")) { turnSent = true; socket.send(GeminiLive.turn(request)) }
-                    message.optJSONObject("usageMetadata")?.let {
-                        inputTokens = it.optInt("promptTokenCount").takeIf { count -> count > 0 } ?: inputTokens
-                        thinkingTokens = it.optInt("thoughtsTokenCount").takeIf { count -> count > 0 } ?: thinkingTokens
-                    }
-                    val content = message.optJSONObject("serverContent") ?: return
-                    content.optJSONObject("outputTranscription")?.let { transcript.append(it.optString("text")) }
-                    val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
-                    for (i in 0 until (parts?.length() ?: 0)) {
-                        parts!!.getJSONObject(i).optJSONObject("inlineData")?.let { sound.write(Base64.decode(it.getString("data"), Base64.DEFAULT)) }
-                    }
-                    if (content.optBoolean("turnComplete") || sound.seconds > GeminiLive.MAX_SECONDS) {
-                        if (sound.seconds == 0.0) error("no audio")
-                        done.complete(CloudReply(
-                            transcript.toString().trim(), GeminiLive.costInr(request, inputTokens, thinkingTokens, sound.seconds), Rates.LIVE_MODEL, alreadySpoken = true))
-                    }
+        session.onEnd = { done.completeExceptionally(it) }
+        session.onMessage = { message ->
+            lastMessage.set(System.currentTimeMillis())
+            message.optJSONObject("usageMetadata")?.let {
+                inputTokens = it.optInt("promptTokenCount").takeIf { count -> count > 0 } ?: inputTokens
+                thinkingTokens = it.optInt("thoughtsTokenCount").takeIf { count -> count > 0 } ?: thinkingTokens
+            }
+            message.optJSONObject("serverContent")?.let { content ->
+                content.optJSONObject("outputTranscription")?.let { transcript.append(it.optString("text")) }
+                val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
+                for (i in 0 until (parts?.length() ?: 0)) {
+                    parts!!.getJSONObject(i).optJSONObject("inlineData")?.let { sound.write(Base64.decode(it.getString("data"), Base64.DEFAULT)) }
                 }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    done.completeExceptionally(if (turnSent) t else NotSentException("live voice did not connect", t))
+                if (content.optBoolean("turnComplete") || sound.seconds > GeminiLive.MAX_SECONDS) {
+                    if (sound.seconds == 0.0) error("no audio")
+                    done.complete(CloudReply(
+                        transcript.toString().trim(), GeminiLive.costInr(request, inputTokens, thinkingTokens, sound.seconds), Rates.LIVE_MODEL, alreadySpoken = true))
                 }
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    done.completeExceptionally(if (turnSent) IOException("closed: $code $reason") else NotSentException("refused: $reason"))
-                }
-            },
-        )
+            }
+        }
         try {
+            if (session.ended || !session.send(GeminiLive.turn(request))) throw NotSentException("live voice did not connect")
             while (true) try {
                 return done.get(200, TimeUnit.MILLISECONDS)
             } catch (e: TimeoutException) {
@@ -169,7 +231,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
             throw e
         } finally {
             sound.finish()
-            socket.close(1000, null)
+            session.close()
         }
     }
 
@@ -188,6 +250,8 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     private companion object {
         const val LIVE_URL = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        const val WARM_MS = 45_000L
+        const val REFUSED_MS = 60_000L
         const val STALLED_MS = 1_500L
         const val NO_ANSWER_MS = 4_000L
         const val LIVE_VOICE = "Charon" // male, like the offline voice

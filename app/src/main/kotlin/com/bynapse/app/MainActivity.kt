@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
         buddy.hush()
         heard = ""
         listening = true
+        buddy.warmUp()
         var endedAt = 0L
         ears.listen(tag, buddy.hints(), listener = object : Ears.Listener {
             override fun onPartial(text: String) { heard = text }
@@ -117,7 +118,10 @@ class MainActivity : ComponentActivity() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 }
-                override fun onLost(network: Network) { online = false }
+                override fun onLost(network: Network) {
+                    online = false
+                    buddy.networkLost()
+                }
             }
             manager.registerDefaultNetworkCallback(callback)
             onDispose { manager.unregisterNetworkCallback(callback) }

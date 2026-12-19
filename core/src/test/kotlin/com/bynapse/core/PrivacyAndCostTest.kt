@@ -73,7 +73,7 @@ class PrivacyAndCostTest {
         val live = Rates.liveInr(800, 400, 7.0)
         val search = Rates.searchInr(Rates.BRAVE_PER_QUERY)
         val text = Rates.textInr(800, 150)
-        assertTrue(live + search + text < 0.95)
+        assertTrue(live + search + text < 0.98)
         assertTrue(2 * live + search + text > 1.0)
     }
 }

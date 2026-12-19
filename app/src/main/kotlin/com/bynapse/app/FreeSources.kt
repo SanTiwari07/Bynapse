@@ -14,7 +14,7 @@ class FreeSources(private val get: (HttpUrl) -> String) {
 
     private fun weather(question: String): String {
         val place = PLACE.findAll(question).map { match -> match.groupValues.drop(1).first { it.isNotEmpty() } }
-            .filterNot { it.lowercase() in NOT_PLACES }.firstNotNullOfOrNull(::find) ?: HOME
+            .filterNot { it.lowercase() in NOT_PLACES }.firstNotNullOfOrNull { CITIES[it.lowercase()] ?: find(it) } ?: HOME
         val url = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
             .addQueryParameter("latitude", "${place.latitude}").addQueryParameter("longitude", "${place.longitude}")
             .addQueryParameter("current", "temperature_2m,apparent_temperature,precipitation,weather_code")
@@ -57,9 +57,23 @@ class FreeSources(private val get: (HttpUrl) -> String) {
 
     private companion object {
         val HOME = Place("Bengaluru", 12.97, 77.59)
+        /** The common ones need no lookup, in either script. */
+        val CITIES = buildMap {
+            fun city(place: Place, vararg names: String) = names.forEach { put(it, place) }
+            city(HOME, "bengaluru", "bangalore", "बेंगलुरु", "बेंगलुरू", "बैंगलोर")
+            city(Place("Delhi", 28.65, 77.23), "delhi", "dilli", "दिल्ली")
+            city(Place("Mumbai", 19.07, 72.88), "mumbai", "मुंबई", "मुम्बई")
+            city(Place("Chennai", 13.09, 80.28), "chennai", "चेन्नई")
+            city(Place("Hyderabad", 17.38, 78.46), "hyderabad", "हैदराबाद")
+            city(Place("Kolkata", 22.56, 88.36), "kolkata", "कोलकाता")
+            city(Place("Pune", 18.52, 73.86), "pune", "पुणे")
+            city(Place("Jaipur", 26.92, 75.79), "jaipur", "जयपुर")
+            city(Place("Lucknow", 26.84, 80.92), "lucknow", "लखनऊ")
+            city(Place("Ahmedabad", 23.03, 72.59), "ahmedabad", "अहमदाबाद")
+        }
         val WEATHER = Regex("""weather|mausam|temperature|\brain|baarish|barish|forecast|मौसम|तापमान|बारिश""", RegexOption.IGNORE_CASE)
         val PLACE = Regex("""\b(?:in|at)\s+(\p{L}+)|([\p{L}\p{M}]+)\s+(?:mein|me|ka|में|का)(?=\s|$)""", RegexOption.IGNORE_CASE)
-        val NOT_PLACES = setOf("the", "my", "aaj", "kal", "abhi", "आज", "कल", "अभी")
+        val NOT_PLACES = setOf("the", "my", "aaj", "kal", "abhi", "today", "आज", "कल", "अभी", "शहर")
         val ITEM = Regex("""<item>\s*<title>(.*?)</title>.*?<pubDate>(.*?)</pubDate>""", RegexOption.DOT_MATCHES_ALL)
     }
 }
