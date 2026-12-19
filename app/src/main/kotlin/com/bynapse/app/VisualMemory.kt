@@ -171,13 +171,6 @@ private fun labelsFor(detected: List<Map<String, Float>>): List<String> {
     })
 }
 
-private fun detectItems(context: Context, frames: List<Bitmap>): List<String> =
-    Detector(context).use { detector ->
-        labelsFor(frames.mapIndexed { index, frame ->
-            detector.detect(frame, index == 0 || index == frames.size / 2 || index == frames.lastIndex)
-        })
-    }
-
 // Screen recordings stay private. Only run the local object detector on an explicit
 // request. Do not OCR screen contents or send any pixels to a model service.
 internal fun screenItems(context: Context, recording: ParcelFileDescriptor): List<String> {
@@ -187,22 +180,18 @@ internal fun screenItems(context: Context, recording: ParcelFileDescriptor): Lis
     val detected = mutableListOf<Map<String, Float>>()
     Detector(context).use { detector ->
         videoFrames(recording, screen = true) { frame, index, count ->
-            try {
-                detected += detector.detect(frame, index == 0 || index == count / 2 || index == count - 1)
-            } finally {
-                frame.recycle()
-            }
+            detected += detector.detect(frame, index == 0 || index == count / 2 || index == count - 1)
         }
     }
     return labelsFor(detected)
 }
 
 internal fun rememberVideo(context: Context, recording: ParcelFileDescriptor): VisualResult {
-    val samples = mutableListOf<Bitmap>()
-    videoFrames(recording, screen = false) { frame, _, _ -> samples += frame }
     Os.lseek(recording.fileDescriptor, 0, OsConstants.SEEK_SET)
     val bytes = ParcelFileDescriptor.AutoCloseInputStream(recording.dup()).use { it.readBytes() }
-    return saveVisual(context, bytes, samples.first(), samples)
+    return saveVisual(context, bytes) { consume ->
+        videoFrames(recording, screen = false, accept = consume)
+    }
 }
 
 private fun videoFrames(recording: ParcelFileDescriptor, screen: Boolean, accept: (Bitmap, Int, Int) -> Unit) {
@@ -212,45 +201,72 @@ private fun videoFrames(recording: ParcelFileDescriptor, screen: Boolean, accept
         decoder.setDataSource(recording.fileDescriptor)
         val ms = requireNotNull(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
         // Retry nearby if the middle of a segment is dark or motion-blurred.
-        val segments = ((ms + 999) / 1000).coerceIn(3L, if (screen) 30L else 10L).toInt()
+        val segments = ((ms + 999) / 1000).coerceIn(3L, 30L).toInt()
         for (segment in 0 until segments) {
             for (offset in listOf(50, 22, 78)) {
                 val timeUs = ms * 10 * (segment * 100 + offset) / segments
                 val frame = decoder.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960) ?: continue
-                if (!screen && cover == null) cover = frame
                 if (screen || frame.clearFrame()) {
-                    accept(frame, segment, segments)
-                    sampled = true
+                    cover?.recycle()
+                    cover = null
+                    try {
+                        accept(frame, segment, segments)
+                        sampled = true
+                    } finally {
+                        frame.recycle()
+                    }
                     break
-                }
+                } else if (!sampled && cover == null) cover = frame
+                else frame.recycle()
             }
         }
     }
-    if (!sampled) accept(requireNotNull(cover), 0, 1)
+    if (!sampled) {
+        val fallback = requireNotNull(cover)
+        try { accept(fallback, 0, 1) } finally { fallback.recycle() }
+    }
 }
 
 internal fun rememberPhoto(context: Context, frame: Bitmap): VisualResult =
-    saveVisual(context, frame.jpeg(), frame, listOf(frame))
+    saveVisual(context, frame.jpeg()) { consume -> consume(frame, 0, 1) }
 
-private fun saveVisual(context: Context, bytes: ByteArray, cover: Bitmap, frames: List<Bitmap>): VisualResult {
+/** Write the encrypted original first. A missing detector, decoder, thumbnail or
+ * OCR result must never throw away an otherwise successful photo or video.
+ * Consume one frame at a time for long clips, retaining only category scores. */
+private fun saveVisual(context: Context, bytes: ByteArray, frames: ((Bitmap, Int, Int) -> Unit) -> Unit): VisualResult {
+    require(bytes.isNotEmpty())
     val id = UUID.randomUUID().toString()
     try {
         mediaFile(context, id).writeBytes(bytes)
-        mediaFile(context, id, true).writeBytes(cover.resize(240).jpeg())
-        val labels = runCatching {
-            detectItems(context, frames)
-        }.onFailure { android.util.Log.w("Visual", "Object detector unavailable", it) }.getOrDefault(emptyList())
-        // Visible text is inert metadata only. It never enters the assistant's command parser.
-        val lines = linkedSetOf<String>()
-        TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build()).use { reader ->
-            for (frame in frames) {
-                val result = runCatching { Tasks.await(reader.process(InputImage.fromBitmap(frame, 0))) }.getOrNull() ?: continue
-                result.textBlocks.flatMap { it.lines }.filter { it.confidence >= .4f }.mapTo(lines) { it.text }
-            }
-        }
-        return VisualResult(id, labels, lines.joinToString("\n").take(3000))
     } catch (error: Exception) {
         deleteMedia(context, id)
         throw error
     }
+    val detected = mutableListOf<Map<String, Float>>()
+    val lines = linkedSetOf<String>()
+    var haveCover = false
+    val detector = runCatching { Detector(context) }
+        .onFailure { android.util.Log.w("Visual", "Object detector unavailable", it) }.getOrNull()
+    val reader = runCatching { TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build()) }
+        .onFailure { android.util.Log.w("Visual", "Text detector unavailable", it) }.getOrNull()
+    runCatching {
+        detector.use {
+            reader.use {
+                frames { frame, index, count ->
+                    if (!haveCover) haveCover = runCatching {
+                        mediaFile(context, id, true).writeBytes(frame.resize(240).jpeg())
+                    }.isSuccess
+                    if (detector != null) runCatching {
+                        detected += detector.detect(frame, index == 0 || index == count / 2 || index == count - 1)
+                    }.onFailure { android.util.Log.w("Visual", "Could not analyse frame", it) }
+                    // Visible text is inert metadata. Never pass it to the command parser.
+                    if (reader != null) runCatching {
+                        val result = Tasks.await(reader.process(InputImage.fromBitmap(frame, 0)))
+                        result.textBlocks.flatMap { it.lines }.filter { it.confidence >= .4f }.mapTo(lines) { it.text }
+                    }
+                }
+            }
+        }
+    }.onFailure { android.util.Log.w("Visual", "Saved media with incomplete analysis", it) }
+    return VisualResult(id, labelsFor(detected), lines.joinToString("\n").take(3000))
 }

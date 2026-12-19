@@ -16,6 +16,15 @@ android {
         versionName = "1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
+    // The downloadable build can coexist with a developer's USB-provisioned app.
+    buildTypes {
+        create("demo") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".demo"
+            versionNameSuffix = "-demo"
+            matchingFallbacks += "release"
+        }
+    }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }

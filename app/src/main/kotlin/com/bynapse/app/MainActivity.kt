@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var captureAt = 0L
     private var autoReadSign = false
     private var packingReview = false
+    private var capturePlanId = ""
     private var scanText by mutableStateOf<String?>(null)
     private var lookLanguage = Language.ENGLISH
     private lateinit var eyes: Eyes
@@ -78,7 +79,10 @@ class MainActivity : ComponentActivity() {
         heyBuddy = HeyBuddy(this, streamCommand = true) { wakes++ }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askForMic.launch(Manifest.permission.RECORD_AUDIO)
         ears.checkLanguages(listOf("en-IN", "hi-IN")) { languages = it }
-        setContent { Screen(buddy) }
+        // Create the application-scoped state outside Compose's initial snapshot.
+        // Quick mode can finish loading before the first composition commits.
+        val session = buddy
+        setContent { Screen(session) }
     }
 
     override fun onStart() {
@@ -125,17 +129,19 @@ class MainActivity : ComponentActivity() {
                         else if (!micAllowed) askForMic.launch(Manifest.permission.RECORD_AUDIO)
                     }
                     reply.playBack -> recording.playing = buddy.events.find { it.id in reply.evidence && it.isRecording }
-                    else -> openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview, automatic = true)
+                    else -> openCamera(Language.of(text), reply.capture ?: "sign", reply.seconds, reply.packingReview, automatic = true, planId = reply.planId)
                 }
             }
         }
 
-    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10, packing: Boolean = false, automatic: Boolean = false) {
-        if (buddy.analysing || (buddy.review != null && (mode == "video" || packing))) {
+    private fun openCamera(language: Language, mode: String = "sign", seconds: Int = 10, packing: Boolean = false, automatic: Boolean = false, planId: String = "") {
+        if (buddy.analysing) {
             android.widget.Toast.makeText(this, "Finish the current capture first.", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
+        buddy.dismissSuggestion()
         packingReview = packing
+        capturePlanId = planId
         autoReadSign = automatic && mode == "sign"
         reading = false
         duration = seconds
@@ -217,7 +223,7 @@ class MainActivity : ComponentActivity() {
             else if (!listening || !onScreen || !micAllowed || !handsFree) heyBuddy.stop()
         }
         LaunchedEffect(onScreen, online, listening, pending, speaking, buddy.lines.size, looking, buddy.review) {
-            if (onScreen && buddy.review == null && !looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
+            if (onScreen && !buddy.awaitingReviewVoice && !looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
                 delay(700) // The network needs a moment after it reports ready.
                 buddy.answerWaiting()
             }
@@ -252,10 +258,12 @@ class MainActivity : ComponentActivity() {
         val mode = cameraMode
         val started = captureAt
         val wantsList = packingReview
+        val planId = capturePlanId
         val language = lookLanguage
         BynapseScreen(
             ScreenState(
                 ready = buddy.ready, status = buddy.status, online = online, busy = pending, analysing = buddy.analysing,
+                modelInstall = buddy.modelInstall,
                 listening = listening, heard = heard, speaking = speaking, hindi = hindi,
                 handsFree = handsFree, handsFreeAvailable = wakeReady, languages = languages,
                 voices = buddy.offlineVoices().mapValues { it.value.size },
@@ -270,7 +278,7 @@ class MainActivity : ComponentActivity() {
                 stopRecording = { recording.finish() },
                 cancelRecording = { recording.finish("Recording cancelled.") },
                 play = { event ->
-                    if (!occupied && !pending && !listening && !looking && buddy.review == null) {
+                    if (!occupied && !pending && !listening && !looking) {
                         heyBuddy.stop()
                         buddy.hush()
                         recording.playing = event
@@ -306,7 +314,7 @@ class MainActivity : ComponentActivity() {
                     buddy.hush()
                 },
                 analysing = buddy::setAnalysingCapture,
-                saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text, wantsList, language) },
+                saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text, wantsList, language, planId) },
                 forget = { buddy.forget(it) },
                 camera = { openCamera(if (hindi) Language.HINDI else Language.ENGLISH) },
                 openPreview = { view ->

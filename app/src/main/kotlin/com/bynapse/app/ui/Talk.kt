@@ -59,7 +59,7 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
             val hint = when {
                 !s.ready || phase == Phase.Idle && s.status != "Ready" -> s.status
                 phase != Phase.Idle -> phase.hint
-                s.hindi && s.voices.getOrDefault("hi-IN", 0) == 0 -> "Hindi replies appear on screen. No offline Hindi voice installed."
+                s.hindi && s.voices.getOrDefault("hi-IN", 0) == 0 -> "Hindi replies use the offline English voice."
                 handsFree -> if (s.hindi) "“Hey Buddy” कहें और बीप के बाद बोलें" else "Say “Hey Buddy”, then speak after the beep"
                 s.hindi -> "“मेरी चाबी दराज़ में है”"
                 else -> "Try “Remember my keys are in the drawer”"
@@ -67,6 +67,24 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
             Box(Modifier.padding(top = 8.dp).heightIn(min = 50.dp), contentAlignment = Alignment.TopCenter) {
                 if (s.heard.isNotBlank()) Transcript(s)
                 else Text(hint, color = Muted, fontSize = 16.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
+            }
+            s.modelInstall?.takeUnless { it.present }?.let { install ->
+                var confirm by rememberSaveable { mutableStateOf(false) }
+                if (install.message.isNotBlank()) Text(install.message, color = Steel, textAlign = TextAlign.Center)
+                OutlinedButton(onClick = { if (install.running) install.pause() else confirm = true }) {
+                    Text(when {
+                        install.running -> "Pause download"
+                        install.resumable -> "Resume Gemma download"
+                        else -> "Add Gemma for chat · 2.48 GB"
+                    })
+                }
+                if (confirm) AlertDialog(
+                    onDismissRequest = { confirm = false },
+                    title = { Text("Add offline chat?") },
+                    text = { Text("Download Gemma 4 E2B from Hugging Face. Use Wi-Fi and keep Bynapse open. Meetings, packing and camera tools already work in quick mode.") },
+                    dismissButton = { TextButton({ confirm = false }) { Text("Later") } },
+                    confirmButton = { Button({ confirm = false; install.start() }) { Text("Download") } },
+                )
             }
             Spacer(Modifier.weight(1f))
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

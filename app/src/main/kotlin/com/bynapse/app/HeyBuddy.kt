@@ -426,7 +426,7 @@ class HeyBuddy(context: Context, private val streamCommand: Boolean = false, pri
     }
 
     internal companion object {
-        const val COMMAND_LEAD_SAMPLES = 10_400 // 650 ms of 16 kHz mono PCM, memory only
+        const val COMMAND_LEAD_SAMPLES = 8_800 // 550 ms of 16 kHz mono PCM, memory only
         const val ASSET_DIR = "kws"
         const val SAMPLE_RATE = 16_000
         const val CHUNK_SAMPLES = 1_600 // 100 ms chunks -> low CPU wakeups & fast response

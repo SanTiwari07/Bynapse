@@ -6,7 +6,7 @@ object VideoCommand {
     const val MAX = 30
 
     private val spaces = Regex("""[,\s]+""")
-    private val negative = Regex("""(?:^| )(?:don'?t|do not|no|not|never|stop|cancel|avoid|without|wait|never ?mind|mat|nahi|nahin|band|rok|roko|ruko|ना|नहीं|मत|बंद|रोक|रोको|रुको|कैंसल)(?=[ .!?।]|$)""")
+    private val negative = Regex("""(?:^| )(?:don'?t|do not|no|not|never|stop|cancel|avoids?|without|wait|never ?mind|mat|nahi|nahin|band|rok|roko|ruko|ना|नहीं|मत|बंद|रोक|रोको|रुको|कैंसल)(?=[ .!?।]|$)""")
     private val indirect = Regex("""^(?:how (?:to|do|can|should)|did|why|when|should i|what happens|can i|could i|explain|tell me how|teach me|i said|if|अगर) """)
     // A device noun can be part of a question or describe a recording that already exists.
     private val otherSubject = Regex("""\b(?:video|recording|photo|picture|camera|screen recorder) (?:game|call|app|editor|quality|settings?|software|tutorial|tips?|permissions?|history|details|file|size|format|failed|problem|issue|does|is|was|has|had|kaise|कैसे)\b""")
@@ -164,6 +164,16 @@ object VideoCommand {
     private val decline = Regex("""$REJECT(?: thanks)?|(?:$REJECT )?(?:please )?(?:discard|delete|cancel|remove|trash)(?: $TARGET)?|(?:i )?(?:don'?t|do not)(?: want to)? (?:keep|save|store)(?: $TARGET)?""")
     private val declineHindi = Regex("""(?:$REJECT )?(?:$HINDI_TARGET )?(?:(?:delete|discard|डिलीट|डिलिट) $DO|hatao|hata do|mita do|mat rakho|हटाओ|हटा दो|मिटा दो|मत रखो)""")
 
+    private val skipList = Regex("""skip(?: it| the list| packing)?|not now|(?:do not|don'?t) add (?:it|them|these|those)(?: to (?:my |the )?packing list)?|रहने दो|अभी नहीं|rehne do|abhi nahi""")
+
+    /** Declining a packing suggestion is not consent to delete its saved photo or video. */
+    fun explicitDiscard(text: String): Boolean {
+        val clean = command(text)
+        return decision(text) == false && deletion.containsMatchIn(clean)
+    }
+
+    private val deletion = Regex("""(?:^| )(?:discard|delete|trash|डिलीट|डिलिट|हटा दो|मिटा दो|hata do|mita do)(?: |$)""")
+
     fun keepOnly(text: String): Boolean {
         val request = withoutConfirmation(command(text))
         return saveMedia.matches(request) || saveHindi.matches(request)
@@ -174,7 +184,7 @@ object VideoCommand {
         val clean = command(text)
         if (clean.isBlank() || EgressGuard.mentionsSecret(clean)) return null
         return when {
-            decline.matches(clean) || declineHindi.matches(clean) -> false
+            decline.matches(clean) || declineHindi.matches(clean) || skipList.matches(clean) -> false
             affirmative.matches(clean) || keepOnly(clean) -> true
             else -> null
         }

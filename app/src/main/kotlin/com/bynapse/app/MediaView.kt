@@ -50,7 +50,7 @@ fun MediaView(media: String, video: Boolean, expanded: Boolean, audio: Boolean =
     }
 }
 
-private class ClipData(private val bytes: ByteArray) : MediaDataSource() {
+internal class ClipData(private val bytes: ByteArray) : MediaDataSource() {
     override fun getSize() = bytes.size.toLong()
     override fun close() = Unit
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {

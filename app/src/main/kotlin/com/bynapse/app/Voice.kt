@@ -85,7 +85,14 @@ class Ears(private val context: Context) {
                 listener.onEndOfSpeech()
                 // A partial transcript often has the wrong name or a truncated digit group.
                 // Let the offline recognizer finalize those turns before acting on them.
-                val wait = if (PRECISE.containsMatchIn(heard())) FINAL_MS else SETTLE_MS
+                val transcript = heard()
+                val wait = when {
+                    // A complete, unambiguous capture can settle sooner. Keep the full
+                    // window for possible secrets, partial numbers and corrections.
+                    SIMPLE_CAPTURE.matches(transcript.trim()) -> CAPTURE_MS
+                    PRECISE.containsMatchIn(transcript) -> FINAL_MS
+                    else -> SETTLE_MS
+                }
                 main.postDelayed({
                     if (session == mine && heard().isNotEmpty()) {
                         val partial = heard()
@@ -185,6 +192,12 @@ class Ears(private val context: Context) {
         private const val NOT_HEARD = "I didn't catch that"
         private const val SETTLE_MS = 250L
         private const val FINAL_MS = 1_300L
+        private const val CAPTURE_MS = 650L
+        private val SIMPLE_CAPTURE = Regex(
+            """(?:(?:hey|hello) buddy[, ]+)?(?:(?:click|take|snap) (?:a |the )?(?:photo|picture)|""" +
+                """(?:do|start|make) (?:a )?(?:voice|screen) recording(?: (?:of|for) (?:[1-9]|[12][0-9]|30) seconds?)?""" +
+                """(?: and (?:play it back|identify all the items))?|record my (?:voice|screen))[.!?]?""", RegexOption.IGNORE_CASE,
+        )
         private val PRECISE = Regex("""\b(?:pin|otp|password|passcode|meeting|appointment|unpack|pack|packed|record|recording|video|voice|screen|play|photo|picture|find|items?|objects?|पिन|पासवर्ड|मीटिंग|पैक|रिकॉर्डिंग|वीडियो|सामान)\b|\d[ -]?\d[ -]?\d""", RegexOption.IGNORE_CASE)
     }
 }

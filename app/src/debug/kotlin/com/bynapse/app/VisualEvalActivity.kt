@@ -5,6 +5,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.media.MediaPlayer
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -75,7 +79,39 @@ class VisualEvalActivity : ComponentActivity() {
         }
     }
 
+    // Optional AAC fixture, never a live microphone. Exercise the exact encrypted byte
+    // source used by MediaView and require the decoder to reach the end of the clip.
+    private fun checkVoicePlayback() {
+        val id = UUID.randomUUID().toString()
+        val file = File(getExternalFilesDir("ps1-demo"), "voice-fixture.m4a")
+        require(file.length() in 100L..1_000_000L)
+        val player = MediaPlayer()
+        try {
+            val bytes = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use {
+                recordingBytes(it, screen = false, lengthMs = 0)
+            }
+            mediaFile(this, id).writeBytes(bytes)
+            val plain = requireNotNull(mediaFile(this, id).readBytes())
+            check(plain.contentEquals(bytes))
+            check(!File(noBackupFilesDir, "$id.media").readBytes().contentEquals(plain))
+            val done = CompletableFuture<Boolean>()
+            player.setOnCompletionListener { done.complete(true) }
+            player.setOnErrorListener { _, _, _ -> done.complete(false); true }
+            player.setDataSource(ClipData(plain))
+            player.setVolume(0f, 0f)
+            player.prepare()
+            check(player.duration in 500..30_500)
+            player.start()
+            check(done.get(35, TimeUnit.SECONDS))
+            Log.i(TAG, "voice recording encryptedRoundTrip=OK playback=OK durationMs=${player.duration}")
+        } finally {
+            player.release()
+            deleteMedia(this, id)
+        }
+    }
+
     private fun evaluate() {
+        if (intent.getBooleanExtra("voiceFixture", false)) checkVoicePlayback()
         val dir = requireNotNull(getExternalFilesDir(null))
         fun run(name: String, video: File? = null, capture: () -> VisualResult): VisualResult {
             val start = SystemClock.elapsedRealtime()

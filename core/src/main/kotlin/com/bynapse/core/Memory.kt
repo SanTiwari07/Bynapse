@@ -118,7 +118,7 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
 
     @Synchronized fun record(source: String, text: String, kind: String, changes: List<Change> = emptyList(),
                              labels: List<String> = emptyList(), ocr: String = "", media: String = "",
-                             at: Long = clockMs(), privateCapture: Boolean = false): Event {
+                             at: Long = clockMs(), privateCapture: Boolean = false, planId: String = ""): Event {
         if (kind == "packing" || kind == "object") {
             require(labels.isEmpty() && media.isEmpty() && !privateCapture)
             return requireNotNull(applyAction(source, text, kind, changes, ocr = ocr)) { "Action rejected by policy" }
@@ -131,7 +131,9 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
         require(kind in setOf("photo", "video") && changes.isEmpty())
         require(source == "Camera" || source == kind.replaceFirstChar(Char::uppercase))
         return Event(newId(), at, source, text, kind, changes, labels.distinct(), ocr, media,
-            privateCapture || SceneText(ocr).looksPrivate || EgressGuard.mentionsSecret(text)).also { local += it }
+            privateCapture || SceneText(ocr).looksPrivate || EgressGuard.mentionsSecret(text),
+            planId = planId.takeIf { id -> id.isNotEmpty() && facts.any { !it.isPrivate && "note-${it.id}" == id } }.orEmpty()
+        ).also { local += it }
     }
 
     @Synchronized fun delete(id: Int) { erase(setOf("note-$id")) }
@@ -139,6 +141,11 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     @Synchronized fun erase(ids: Set<String>): List<String> {
         val media = local.filter { it.id in ids && it.media.isNotBlank() }.map { it.media }
         local.removeAll { it.id in ids }
+        // A deleted note's numeric ID can be reused after a restart. Its old
+        // capture must never appear under a subsequently created trip.
+        local.indices.forEach { i ->
+            if (local[i].planId in ids) local[i] = local[i].copy(planId = "")
+        }
         facts.filter { "note-${it.id}" in ids }.forEach(::invalidateAnswers)
         facts.removeAll { "note-${it.id}" in ids }
         return media

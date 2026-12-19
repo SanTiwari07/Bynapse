@@ -46,6 +46,7 @@ data class ScreenState(
     val recording: String? = null, val recordingSeconds: Int = 0, val recordingStart: Long = 0,
     val identifyingItems: Boolean = false, val savingRecording: Boolean = false, val player: Event? = null,
     val looking: Boolean = false, val reading: Boolean = false, val autoReadSign: Boolean = false,
+    val modelInstall: com.bynapse.app.ModelInstall? = null,
 ) {
     val canAsk get() = ready && !busy && !listening
 }

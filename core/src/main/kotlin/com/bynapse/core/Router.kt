@@ -83,6 +83,11 @@ object Router {
             """(?:show|read|list|open)(?: me)? (?:all )?(?:my |the )?(?:saved )?(?:notes|memories|history|items i saved))|""" +
             """(?:maine|मैंने|tumne|तुमने|aapne|आपने) (?:kya|क्या)(?: kya| क्या)? (?:save|store|yaad|सेव|स्टोर|याद) (?:kiya|rakha|किया|रखा)(?: hai| है| tha| था)?""",
     )
+    private val personalQuestion = Regex(
+        """^(?:did i |have i |what (?:did|have) i |who did i |where (?:am|was|did) i(?: |$)|""" +
+            """when (?:did|am|will) i |what time (?:do|did|will) i |who am i$|""" +
+            """(?:main|मैं) (?:(?:kal|कल|aaj|आज) )?(?:kahan|कहाँ|कहां|kaun|कौन) )""")
+    private val advice = Regex("""^(?:how (?:can|could|should|do) i |what (?:can|should) i |(?:main|मैं) .+ (?:kaise|कैसे) (?:karu|karun|करूँ|करूं|सीखूं|सीखूँ))""")
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
 
@@ -116,7 +121,11 @@ object Router {
             !asks && (" i live " in padded || " i work " in padded || " i prefer " in padded || " i like " in padded) -> Route.REMEMBER
             asks && any(SAVED) && any(MINE) -> Route.HISTORY
             asks && ((any(TOLD) && any(MINE)) || TOLD_PHRASES.any { it in padded }) -> Route.RECALL
+            RecallPersonal.asks(command) -> Route.RECALL
+            !asks && RecallPersonal.tells(command) -> Route.REMEMBER
             (any(LIVE) && (!any(EXPLAIN) || any(NOW))) || LIVE_PHRASES.any { it in padded } || EgressGuard.postalQuery(text) -> Route.LIVE_INFO
+            personalQuestion.containsMatchIn(command) -> Route.RECALL
+            advice.containsMatchIn(command) && !any(COMPLEX_WORDS) && COMPLEX_PHRASES.none { it in padded } -> Route.CHAT
             (asks || command.startsWith("tell me ") || command.startsWith("remind me ")) && any(POSSESSIVE) -> Route.RECALL
             asks && any(MINE) && any(ABOUT_ME) -> Route.RECALL
             !asks && any(MINE) && !any(MOOD) && (any(POSSESSIVE) || any(ABOUT_ME)) -> Route.REMEMBER

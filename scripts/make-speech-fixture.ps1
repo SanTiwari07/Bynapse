@@ -1,18 +1,35 @@
 # Run from Windows PowerShell 5.1. The source case and all its assertions stay unchanged.
-param([ValidateSet("David", "Zira")][string]$Voice = "David")
+param(
+    [ValidateSet("David", "Zira")][string]$Voice = "David",
+    [switch]$WakeCommands,
+    [switch]$TripSpeech,
+    [switch]$ItemSpeech
+)
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Speech
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root "evals/rehearsal.jsonl"
 $target = Join-Path $root "build/speech-fixture"
+if ((@(@($TripSpeech, $WakeCommands, $ItemSpeech) | Where-Object { $_ })).Count -gt 1) { throw "Choose only one speech suite." }
+if ($ItemSpeech) {
+    $source = Join-Path $root "evals/item-speech.jsonl"
+    $target = Join-Path $root "build/item-speech"
+} elseif ($TripSpeech) {
+    $source = Join-Path $root "evals/trip-speech.jsonl"
+    $target = Join-Path $root "build/trip-speech"
+} elseif ($WakeCommands) {
+    $source = Join-Path $root "evals/wake-commands.jsonl"
+    $target = Join-Path $root "build/wake-commands"
+}
 $case = Get-Content -LiteralPath $source -Encoding UTF8 -Raw | ConvertFrom-Json
-if ($case.lang -ne "en" -or $case.turns.Count -ne 15 -or $case.steps.Count -ne 15 -or
+if ($case.lang -ne "en" -or $case.turns.Count -lt 1 -or $case.steps.Count -ne $case.turns.Count -or
+    (!$WakeCommands -and !$TripSpeech -and !$ItemSpeech -and $case.turns.Count -ne 15) -or
     $case.offline -ne $true -or $case.onlineTurns -contains $true -or
     $case.check.cloud -or $case.steps.cloud -contains $true) {
-    throw "Expected one 15-turn English rehearsal with offline-only checks."
+    throw "Expected one English rehearsal with offline-only checks."
 }
-$case | Add-Member -NotePropertyName speechFixture -NotePropertyValue $true
+$case | Add-Member -NotePropertyName speechFixture -NotePropertyValue $true -Force
 [IO.Directory]::CreateDirectory($target) | Out-Null
 
 # Spell out the acronym and speak the PIN one digit at a time. Keep dates and sums intact.
@@ -62,4 +79,4 @@ try {
 
 $json = $case | ConvertTo-Json -Depth 12 -Compress
 [IO.File]::WriteAllLines((Join-Path $target "rehearsal.jsonl"), [string[]]@($json), [Text.UTF8Encoding]::new($false))
-Write-Output "Wrote 15 offline $Voice clips and rehearsal.jsonl in $target"
+Write-Output "Wrote $($case.turns.Count) offline $Voice clips and rehearsal.jsonl in $target"

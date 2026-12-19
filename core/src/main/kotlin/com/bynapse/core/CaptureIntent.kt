@@ -88,6 +88,9 @@ internal object CaptureIntent {
         val said = expand(VideoCommand.command(text))
         val q = words(VideoCommand.withoutDuration(said)).replaceFirst(leadIn, " ")
         if (memoryWords.containsMatchIn(q)) return null
+        // "A voice" can be transcribed as "avoids". Never reinterpret a negative
+        // as permission to record, even if another phrase asks to play a clip.
+        if ((" avoids " in q || " avoid " in q) && (" recording " in q || " record " in q)) return Declined
         val reported = report.containsMatchIn(q)
         if (screenshot.containsMatchIn(q)) return Screenshot.takeUnless { reported || past.containsMatchIn(q) || startsNegative.containsMatchIn(q) }
         play.find(q)?.takeUnless { " no " in q || refuseAfter.containsMatchIn(q) }?.let {
@@ -128,8 +131,14 @@ internal object CaptureIntent {
         // Android's own approval step, so ask for the other commands again.
         if (q.startsWith(" no ") && !(kind == "screen" && q.startsWith(" no do "))) return Declined
         return Start(kind, VideoCommand.spokenLength(said.replace(misheardDo, " ").trim()),
-            VisualPacking.requested(after), playAfter.containsMatchIn(after))
+            !skipObjects.containsMatchIn(after) && (VisualPacking.requested(after) ||
+                (kind == "screen" && allObjects.containsMatchIn(after))), playAfter.containsMatchIn(after))
     }
+
+    // After an explicit request to record the screen, dictation sometimes drops
+    // "identify". Keep the object request scoped to this recording only.
+    private val allObjects = Regex("""(?:^| )all (?:of )?(?:the |these |visible )?(?:items|objects|things) (?:on (?:the |my )?screen )?(?:please )?$""")
+    private val skipObjects = Regex(""" (?:do not|dont|not|no|never|without|skip|hide|ignore|exclude|delete|avoid|except|cancel|mat|nahi|नहीं|मत) """)
 
     private val description = Regex("""^ (?:is|are|does|did|can|will|needs?|fails?|failed|file|formats?|permissions?|settings?|size|app|software|quality|problems?|issues?|tutorial|tips?|kaise|कैसे) (?!not this going |it working )""")
 }

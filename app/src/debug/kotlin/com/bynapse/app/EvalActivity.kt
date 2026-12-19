@@ -1,6 +1,10 @@
 package com.bynapse.app
 
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import androidx.core.graphics.createBitmap
 import android.os.ParcelFileDescriptor
 import android.os.Bundle
 import android.os.SystemClock
@@ -38,6 +42,15 @@ class EvalActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val progress = android.widget.TextView(this).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(52, 32, 52, 32)
+            setBackgroundColor(Color.rgb(13, 19, 27))
+            setTextColor(Color.rgb(222, 242, 247))
+            textSize = 21f
+            setText(R.string.eval_loading)
+        }
+        setContentView(progress)
         val dir = fixtureDir
         val buddy = Buddy(applicationContext, "eval-start.enc")
         thread {
@@ -55,6 +68,9 @@ class EvalActivity : ComponentActivity() {
                 }
                 check(buddy.ready) { buddy.status }
                 val results = cases.mapIndexed { index, case ->
+                    runOnUiThread {
+                        progress.text = getString(R.string.eval_progress, index + 1, cases.size)
+                    }
                     runCase(buddy, index, case).also {
                         Log.i("BynapseEval", "Case ${index + 1} pass=${it.getBoolean("pass")} leaks=${it.getInt("leaks")}")
                     }
@@ -147,13 +163,6 @@ class EvalActivity : ComponentActivity() {
                 val transcript = SpokenDigits.tokens(audio.text)
                 val expected = SpokenDigits.tokens(turn)
                 state.put("transcriptMatch", transcript == expected)
-                if (case.optBoolean("withWake") && privateValues.isEmpty()) {
-                    // Only fixture vocabulary may appear in diagnostics. Never export a transcript.
-                    val allowed = setOf("screen", "record", "start", "recording", "voice", "do", "ten",
-                        "video", "seconds", "second", "play", "it", "back", "a", "for", "photo", "of",
-                        "items", "identify", "all", "the", "date", "time", "what", "is", "click")
-                    state.put("matchedCommandWords", JSONArray(transcript.filter { it in allowed }))
-                }
                 if (privateValues.any { it.isNotBlank() && it in turn }) {
                     val codes = SpokenDigits.runs(audio.text).map { it.digits }
                     state.put("privateRecognition", when {
@@ -170,7 +179,15 @@ class EvalActivity : ComponentActivity() {
             } else if (turn == "!poster") {
                 require(step != null && step.has("poster"))
                 // Use real ML Kit and the camera's read-only path with a bundled test sign.
-                val bitmap = requireNotNull(BitmapFactory.decodeFile(File(fixtureDir, "poster.png").path))
+                val sign = step.getString("poster")
+                require(sign.length in 1..55)
+                val bitmap = createBitmap(1800, 450)
+                Canvas(bitmap).apply {
+                    drawColor(Color.WHITE)
+                    val style = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 100f }
+                    style.textSize *= minOf(1f, 1660f / style.measureText(sign))
+                    drawText(sign, 60f, 245f, style)
+                }
                 val read = CompletableFuture<com.bynapse.core.Look>()
                 runOnUiThread { Eyes(this).read(bitmap) { read.complete(it) } }
                 val look = read.get(30, TimeUnit.SECONDS)
@@ -232,6 +249,8 @@ class EvalActivity : ComponentActivity() {
             if (reply.text.startsWith("Sorry, something went wrong")) failures += "turn error on turn " + (i + 1)
             if (line.firstSoundMs == null) failures += "no audio start on turn " + (i + 1)
             if (step != null) {
+                if (step.optBoolean("noCapture") && (reply.route.name == "READ_SCENE" || reply.capture != null || reply.playBack))
+                    failures += "unrequested capture or playback on turn " + (i + 1)
                 if (step.has("identifyItems") && reply.identifyItems != step.getBoolean("identifyItems"))
                     failures += "wrong item analysis flag on turn " + (i + 1)
                 if (step.has("playBack") && reply.playBack != step.getBoolean("playBack"))
@@ -250,18 +269,34 @@ class EvalActivity : ComponentActivity() {
                     failures += "wrong video duration on turn " + (i + 1)
                 if (step.has("packingReview") && reply.packingReview != step.getBoolean("packingReview"))
                     failures += "wrong packing review on turn " + (i + 1)
-                if (step.has("capture") && (reply.capture != step.getString("capture") || !reply.packingReview)) {
-                    failures += "missing packing capture request on turn " + (i + 1)
-                } else if (step.has("capture")) {
-                    val kind = step.getString("capture")
-                    val result = fixture(kind, step.optString("photoFixture"))
+                val packingCapture = step.has("capture")
+                val fixtureKind = if (packingCapture) step.getString("capture") else step.optString("autoCapture")
+                if (fixtureKind.isNotEmpty() && (reply.capture != fixtureKind || reply.packingReview != packingCapture)) {
+                    failures += "wrong capture request on turn " + (i + 1)
+                } else if (fixtureKind.isNotEmpty()) {
+                    val result = fixture(fixtureKind, step.optString("photoFixture"))
                     buddy.setAnalysingCapture(true)
-                    buddy.saveMedia(kind, System.currentTimeMillis(), result.id, result.labels, result.text, true, Language.of(turn))
+                    buddy.saveMedia(fixtureKind, System.currentTimeMillis(), result.id, result.labels, result.text,
+                        packingCapture, Language.of(turn), reply.planId)
                     val deadline = SystemClock.elapsedRealtime() + 25_000
-                    while (!buddy.awaitingReviewVoice && SystemClock.elapsedRealtime() < deadline) Thread.sleep(80)
-                    if (!buddy.awaitingReviewVoice || buddy.review?.media != result.id)
-                        failures += "missing review prompt on turn " + (i + 1)
+                    while ((buddy.analysing || packingCapture && !buddy.awaitingReviewVoice) &&
+                        SystemClock.elapsedRealtime() < deadline) Thread.sleep(80)
+                    if (packingCapture && (!buddy.awaitingReviewVoice || buddy.review?.media != result.id))
+                        failures += "missing packing prompt on turn " + (i + 1)
+                    if (!packingCapture && (buddy.review != null || buddy.awaitingReviewVoice))
+                        failures += "unwanted prompt on turn " + (i + 1)
                     if (result.labels.isEmpty()) failures += "no detections on turn " + (i + 1)
+                    // Reload from encrypted storage before responding to any list suggestion.
+                    val journal = com.bynapse.core.Memory().apply {
+                        load(requireNotNull(MemoryFile(this@EvalActivity, "eval-$index.enc").read()))
+                    }
+                    val saved = journal.events().singleOrNull { it.media == result.id && it.kind == fixtureKind }
+                    if (saved == null || saved.labels != result.labels || (mediaFile(this, result.id).readBytes()?.size ?: 0) == 0)
+                        failures += "auto-save failed on turn " + (i + 1)
+                    if (step.optBoolean("plan") && (reply.planId.isEmpty() || saved?.planId != reply.planId ||
+                            journal.events().none { it.id == reply.planId && it.kind == "note" }))
+                        failures += "trip association missing on turn " + (i + 1)
+                    if (!packingCapture) buddy.hush()
                 }
                 if (step.has("route") && reply.route.name != step.getString("route")) failures += "wrong route on turn " + (i + 1)
                 if (step.has("action") && diagnostic?.action != step.getString("action")) failures += "wrong action decision on turn " + (i + 1)
@@ -335,8 +370,13 @@ class EvalActivity : ComponentActivity() {
         if (check.optBoolean("empty") && (packing.isNotEmpty() || buddy.events.isNotEmpty())) failures += "discarded data persisted"
         if (buddy.review != null) failures += "unresolved review"
         val captures = buddy.events.filter { it.media.isNotBlank() }
+        if (check.optBoolean("noPacking") && packing.isNotEmpty()) failures += "packing list unexpectedly changed"
+        if (check.has("savedMedia") && captures.map { it.kind }.sorted() != check.strings("savedMedia").sorted())
+            failures += "wrong saved captures"
+        if (captures.distinctBy { it.media }.size != captures.size) failures += "duplicate capture"
         if (captures.isNotEmpty()) {
             val reloaded = com.bynapse.core.Memory().apply { load(requireNotNull(MemoryFile(this@EvalActivity, "eval-$index.enc").read())) }
+            if (reloaded.events().filter { it.media.isNotBlank() } != captures) failures += "captures changed after reload"
             if (Personal.packing(reloaded.events()) != packing) failures += "packing changed after reload"
             captures.forEach { deleteMedia(this, it.media) }
         }

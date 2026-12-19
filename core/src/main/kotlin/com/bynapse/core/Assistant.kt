@@ -10,6 +10,9 @@ fun interface PhoneModel {
 
     /** Lets the model read [system] ahead of time, so the next reply starts sooner. */
     fun prepare(system: String) = Unit
+
+    /** The downloadable app can run deterministic commands before the optional model is installed. */
+    fun available(): Boolean = true
 }
 
 data class Turn(val user: String, val buddy: String)
@@ -30,6 +33,8 @@ data class Reply(
     val identifyItems: Boolean = false,
     /** Content-free decision from the memory verifier, absent on non-generative routes. */
     val verification: String? = null,
+    /** Optional local note linked to a camera request. Never sent to a provider. */
+    val planId: String = "",
 )
 
 /** One conversation. Every turn goes through [reply], online or offline, so context is never split in two. */
@@ -184,7 +189,8 @@ class Assistant(
             val canonical = SpokenDigits.tokens(text).joinToString(" ").replace("p i n", "pin")
                 .replace("o t p", "otp").replace("pass word", "password").replace("pass code", "passcode")
                 .replace("ओ टी पी", "ओटीपी").replace("पी आई एन", "पिन").replace("पास वर्ड", "पासवर्ड")
-            return SECRET_KINDS.filter { it.any(canonical.split(" ")::contains) }
+            val padded = " $canonical "
+            return SECRET_KINDS.filter { group -> group.any { " $it " in padded } }
         }
         val asked = kinds(user)
         val all = memory.privateFacts()
@@ -246,9 +252,20 @@ class Assistant(
     }
 
     private fun onPhone(user: String, language: Language, route: Route, speak: (String) -> Unit, web: String? = null): Reply {
+        if (route == Route.CHAT && !phone.available()) {
+            if (interrupted()) return Reply("…", route, web != null, note = "Stopped")
+            val result = web?.lineSequence()?.firstOrNull()?.take(350)?.takeIf { it.isNotBlank() && !guard.containsValue(it) }
+            val text = result ?: if (web != null) say(language, Line.NO_RESULTS)
+                else "I can remember meetings and manage your packing list. For open-ended questions, add Gemma on Home."
+            speak(text)
+            return Reply(text, route, web != null, note = if (result != null) "Search result" else "Quick mode")
+        }
         val current = CurrentFacts()
         if (route == Route.RECALL) {
-            RecallAllergies.answer(user, current.facts, guard, say(language, Line.UNKNOWN))?.let { answer ->
+            val unknown = say(language, Line.UNKNOWN)
+            val direct = RecallAllergies.answer(user, current.facts, guard, unknown)
+                ?: RecallPersonal.answer(user, current.facts, current::get, guard, unknown, memory)
+            direct?.let { answer ->
                 if (interrupted()) return Reply("…", route, false, note = "Stopped")
                 speak(answer.text)
                 return answer
@@ -270,8 +287,8 @@ class Assistant(
         val retrievedEvents = memory.retrieveEvents(user, limit = 5).filterNot { it.id in current.superseded }
         val retrievedQa = memory.retrieveQa(user, limit = 4, excludeRecent = 3)
             .filterNot { current.stale(it.user, it.buddy) }
-        if (selected?.isEmpty() == true || (route == Route.RECALL && current.facts.isEmpty() &&
-                retrievedEvents.isEmpty() && retrievedQa.isEmpty() && recentTurns().isEmpty())) {
+        // Previous answers and unrelated notes cannot support a claim about the user.
+        if (selected?.isEmpty() == true || (route == Route.RECALL && selected == null && retrievedEvents.isEmpty())) {
             return Reply(say(language, Line.UNKNOWN), route, false, note = "Not in memory",
                 verification = "no_evidence").also { speak(it.text) }
         }
@@ -599,7 +616,11 @@ class Assistant(
         private val SPOKEN_ATM = Regex("""\b(?:80|eighty) m(?= (?:pin|p i n)\b)""")
         private val GROUPED_CODE = Regex("""(?<!\d)\d+(?:[ -]+\d+)+(?!\d)""")
         private val SECRET_KINDS = listOf(
-            setOf("pin", "mpin", "पिन", "atmpin", "upipin", "bankpin", "mypin", "merapin", "pincode", "पिनकोड"), setOf("otp", "ओटीपी", "myotp", "meraotp"),
+            setOf("pin", "mpin", "पिन", "atmpin", "upipin", "bankpin", "mypin", "merapin", "pincode", "पिनकोड"), setOf("otp", "ओटीपी", "myotp", "meraotp", "one time code"),
+            setOf("security code", "suraksha code", "सुरक्षा कोड", "सिक्योरिटी कोड"),
+            setOf("verification code", "वेरिफिकेशन कोड", "सत्यापन कोड"),
+            setOf("private code", "प्राइवेट कोड", "गुप्त कोड"),
+            setOf("login code", "लॉगिन कोड"),
             setOf("password", "pwd", "passcode", "passphrase", "passkey", "पासवर्ड", "पासकोड"),
             setOf("cvv", "cvc", "सीवीवी"), setOf("aadhaar", "aadhar", "आधार"), setOf("secret", "सीक्रेट", "गुप्त"),
         )

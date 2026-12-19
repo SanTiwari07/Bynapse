@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="eval_loading" translatable="false">Checking Buddy\n\nLoading the on-device model…</string>
+    <string name="eval_progress" translatable="false">Testing Buddy\n\nConversation %1$d of %2$d\nPlease keep this screen open.\nYour saved conversations are separate.</string>
+</resources>

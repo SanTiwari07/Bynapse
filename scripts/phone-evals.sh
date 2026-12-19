@@ -19,13 +19,22 @@ dir=/sdcard/Android/data/$pkg/files
 "${adb[@]}" shell am force-stop "$pkg"
 "${adb[@]}" shell mkdir -p "$dir"
 "${adb[@]}" shell test -s "$dir/model.litertlm" || { echo "Run scripts/install-model.sh first" >&2; exit 2; }
-if [[ "$cases" -ef "$root/build/speech-fixture/rehearsal.jsonl" ]]; then
+flags=()
+if [[ "$cases" -ef "$root/build/wake-commands/rehearsal.jsonl" || "$cases" -ef "$root/build/trip-speech/rehearsal.jsonl" || "$cases" -ef "$root/build/item-speech/rehearsal.jsonl" ]]; then
+    dir=$dir/ps1-demo
+    "${adb[@]}" shell mkdir -p "$dir"
+    flags=(--ez ps1Demo true)
+fi
+if [[ "$cases" -ef "$root/build/speech-fixture/rehearsal.jsonl" || ${#flags[@]} -gt 0 ]]; then
+    fixtures=$(dirname "$cases")
+    count=$("$python" -c 'import json,sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["turns"]))' "$cases")
     clips=()
     remote=()
-    for number in {01..15}; do
+    for (( i=1; i<=count; ++i )); do
+        printf -v number '%02d' "$i"
         name="rehearsal-$number.pcm"
-        [[ -s "$root/build/speech-fixture/$name" ]] || { echo "Missing generated clip $number" >&2; exit 2; }
-        clips+=("$root/build/speech-fixture/$name")
+        [[ -s "$fixtures/$name" ]] || { echo "Missing generated clip $number" >&2; exit 2; }
+        clips+=("$fixtures/$name")
         remote+=("$dir/$name")
     done
     trap '"${adb[@]}" shell rm -f "${remote[@]}" || true' EXIT
@@ -33,7 +42,7 @@ if [[ "$cases" -ef "$root/build/speech-fixture/rehearsal.jsonl" ]]; then
 fi
 "${adb[@]}" push "$cases" "$dir/phone.jsonl"
 "${adb[@]}" shell rm -f "$dir/phone-results.json"
-"${adb[@]}" shell am start -W -n "$pkg/com.bynapse.app.EvalActivity"
+"${adb[@]}" shell am start -W -n "$pkg/com.bynapse.app.EvalActivity" "${flags[@]}"
 deadline=$((SECONDS + 1200))
 until "${adb[@]}" shell test -s "$dir/phone-results.json"; do
     if (( SECONDS > deadline )) || ! "${adb[@]}" shell pidof "$pkg" >/dev/null; then

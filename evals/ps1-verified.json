@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-19",
+  "installedSha256": "5b151bd30fe7d08464a67f8ac49f14d54f9b9fbfb8ceea3c30082e7154c93caf",
+  "coreTests": 206,
+  "coreCases": 121,
+  "syntheticPhrases": 15089,
+  "earlierS21BroadRun": {
+    "passed": 80,
+    "total": 80,
+    "turns": 366,
+    "samples": 366,
+    "p50Ms": 98,
+    "p95Ms": 1391,
+    "cloudCalls": 0,
+    "leaks": 0,
+    "cloudLeaks": 0,
+    "estimatedInr": 0,
+    "successfulCalls": {
+      "SEARCH": 0,
+      "LIVE": 0,
+      "TEXT": 0
+    },
+    "localTurns": 366
+  },
+  "earlierS24LiveQueries": {
+    "passed": 2,
+    "total": 2,
+    "turns": 16,
+    "samples": 16,
+    "p50Ms": 126,
+    "p95Ms": 3739,
+    "cloudCalls": 4,
+    "leaks": 0,
+    "cloudLeaks": 0,
+    "estimatedInr": 0.4354818,
+    "successfulCalls": {
+      "SEARCH": 2,
+      "LIVE": 1,
+      "TEXT": 1
+    },
+    "localTurns": 14
+  },
+  "installedS21ItemSpeechAndTypedTrip": {
+    "passed": 3,
+    "total": 3,
+    "turns": 12,
+    "samples": 12,
+    "p50Ms": 137,
+    "p95Ms": 1444,
+    "cloudCalls": 0,
+    "leaks": 0,
+    "cloudLeaks": 0,
+    "estimatedInr": 0,
+    "successfulCalls": {
+      "SEARCH": 0,
+      "LIVE": 0,
+      "TEXT": 0
+    },
+    "localTurns": 12
+  },
+  "limitations": [
+    "The longer trip speech fixture failed on both phones before the last patch. The place name remains sensitive to transcription.",
+    "No live sensor or manual projection check. Camera, audio and screen tests use fixtures."
+  ]
+}

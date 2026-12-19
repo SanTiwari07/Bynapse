@@ -75,7 +75,6 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     var analysing by mutableStateOf(false)
         private set
     fun setAnalysingCapture(active: Boolean) { analysing = active }
-    private var reviewPacking = false
     private var reviewLanguage = Language.ENGLISH
     var awaitingReviewVoice by mutableStateOf(false)
         private set
@@ -102,11 +101,16 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     val speaking: Boolean get() = phoneSpeaking || cloudSpeaking
     private val mouth = Mouth(context) { phoneSpeaking = it }
     private val cloud = Cloud(context, { firstSound() }, { cloudSpeaking = it })
-    private val model = LocalModel(context)
+    private var model: LocalModel? = null
+    val modelInstall = if (BuildConfig.BUILD_TYPE == "demo") ModelInstall(LocalModel.modelFile(context)) {
+        worker.execute { loadModel() }
+    } else null
     private val phoneModel = object : PhoneModel {
         private var prepared: Pair<String, Conversation>? = null
+        override fun available() = model != null
 
         override fun prepare(system: String) {
+            val model = model ?: return
             if (prepared?.first == system) return
             prepared?.second?.close() // The engine allows one conversation at a time.
             prepared = null
@@ -114,6 +118,8 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         }
 
         override fun generate(system: String, prompt: String, onText: (String) -> Boolean) {
+            // The recall verifier can still recover supported facts from an abstention.
+            if (!available()) { onText("UNKNOWN"); return }
             prepare(system)
             val chat = prepared!!.second
             prepared = null // Each conversation answers one turn: context is rebuilt so cloud turns are included.
@@ -137,19 +143,39 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             runCatching { file.read()?.let(memory::load) }
                 .onFailure { canWrite = false; status = "Saved memory could not be opened" }
             if (canWrite && memoryName == "memory.enc") {
-                // After process death, discard any unconfirmed encrypted recordings.
+                // Remove orphan files left by an interrupted write or deletion.
+                // Every completed capture is already indexed, even while packing is pending.
                 val saved = memory.events().map { it.media }.toSet()
                 context.noBackupFilesDir.listFiles()?.filter { it.extension == "media" && it.nameWithoutExtension !in saved }
                     ?.forEach { deleteMedia(context, it.nameWithoutExtension) }
             }
             guard.restore(memory.privateFacts())
             refresh()
-            runCatching {
-                check(LocalModel.modelFile(context).exists()) { "Model file missing. Run scripts/install-model.sh" }
-                model.load()
-                model.conversation(Assistant.PERSONA).use { runBlocking { it.stream("Hi").collect { } } } // warm up
-                assistant.prepareForNextTurn()
-            }.onSuccess { ready = true; if (canWrite) status = "Ready" }.onFailure { status = it.message ?: "The on-phone model did not load" }
+            loadModel()
+        }
+    }
+
+    private fun loadModel() {
+        if (modelInstall?.present == false) {
+            if (canWrite) status = "Quick mode · Try “My meeting is at 4 PM in Juhu”"
+            ready = true
+            return
+        }
+        ready = false
+        if (canWrite) status = "Loading the on-phone model…"
+        runCatching {
+            check(LocalModel.modelFile(context).isFile) { "Model file missing. Run scripts/install-model.sh" }
+            val engine = LocalModel(context)
+            model = engine
+            engine.load()
+            engine.conversation(Assistant.PERSONA).use { runBlocking { it.stream("Hi").collect { } } }
+            assistant.prepareForNextTurn()
+        }.onSuccess { ready = true; if (canWrite) status = "Ready" }.onFailure {
+            runCatching { model?.close() }
+            model = null
+            ready = modelInstall != null
+            if (canWrite) status = if (ready) "Quick mode · Gemma couldn’t load. Restart to try again."
+                else it.message ?: "The on-phone model did not load"
         }
     }
 
@@ -178,6 +204,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
 
     /** A fresh chat with a fresh ₹1 budget. Memory is kept. */
     fun startChat() {
+        dismissSuggestion()
         meter = CostMeter()
         val transports = if (!BuildConfig.DEBUG || !evaluating) cloud.transports else if (!evalCloud) {
             // Leave attempted requests visible to the evaluation, without spending a demo credit.
@@ -246,15 +273,13 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
                     VideoCommand.seconds(text) == null && !VideoCommand.isDeviceRequest(text) && !EgressGuard.mentionsSecret(text) &&
                     !Regex("""\b(?:take|capture|click|snap|shoot)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
                     guard.inspect(text)
-                    // A plain video review can describe every detection. Only packing
-                    // prompts should filter out background objects such as chairs.
-                    val names = if (reviewPacking) VisualPacking.candidates(capture) else capture.labels
+                    val names = VisualPacking.candidates(capture)
                     Reply(reviewPrompt(capture, names), Route.RECALL, false).also { speak(it.text) }
                 } else if (capture != null && (add || choice != null)) {
                     guard.inspect(text)
                     val keepOnly = VideoCommand.keepOnly(text)
-                    val items = if (add || (reviewPacking && choice == true && !keepOnly)) VisualPacking.candidates(capture) else emptyList()
-                    resolveReview(add || choice == true, items, ActionApproval.DETECTED).also { speak(it.text) }
+                    val items = if (add || (choice == true && !keepOnly)) VisualPacking.candidates(capture) else emptyList()
+                    resolveReview(VideoCommand.explicitDiscard(text), items, ActionApproval.DETECTED).also { speak(it.text) }
                 } else assistant.reply(text, source, ::speak)
             }
                 .getOrElse { Reply("Sorry, something went wrong on the phone.", Route.CHAT, false, note = it.javaClass.simpleName) }
@@ -334,6 +359,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     fun forget(id: Int) = deleteEvents(setOf("note-$id"))
 
     fun deleteEvents(ids: Set<String>) = worker.execute {
+        if (review?.id in ids) dismissSuggestion()
         val media = memory.erase(ids)
         assistant.invalidateEvidence()
         lines.removeAll { line -> line.reply?.evidence?.any { it in ids } == true }
@@ -394,7 +420,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     internal fun saveRecording(kind: String, file: android.os.ParcelFileDescriptor, lengthMs: Long,
-                               identifyItems: Boolean, done: (Event?) -> Unit) = worker.execute {
+                               identifyItems: Boolean, language: Language, done: (Event?) -> Unit) = worker.execute {
         val id = java.util.UUID.randomUUID().toString()
         val title = kind.replaceFirstChar(Char::uppercase) + " recording"
         var detectionFailed = false
@@ -423,6 +449,18 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             android.util.Log.w("Recording", "Save failed", it)
         }.getOrNull()
         val message = when {
+            language == Language.HINDI -> when {
+                event == null -> "रिकॉर्डिंग सेव नहीं हुई।"
+                detectionFailed -> "रिकॉर्डिंग सेव कर ली। सामान की जाँच नहीं हो पाई।"
+                identifyItems -> "रिकॉर्डिंग सेव कर ली। " + event.screenItems(language)
+                else -> "रिकॉर्डिंग फ़ोन पर सेव कर ली।"
+            }
+            language == Language.HINGLISH -> when {
+                event == null -> "Recording save nahi hui."
+                detectionFailed -> "Recording save kar li. Items ki jaanch nahi ho paayi."
+                identifyItems -> "Recording save kar li. " + event.screenItems(language)
+                else -> "Recording phone par save kar li."
+            }
             event == null -> "Couldn’t save the recording."
             detectionFailed -> "Screen recording saved. I couldn’t analyse the frames."
             identifyItems && event.labels.isEmpty() -> "Screen recording saved. I couldn’t identify any items clearly."
@@ -434,100 +472,106 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         done(event)
     }
 
+    /**
+     * The encrypted capture is already written. Commit its journal row before asking
+     * anything about packing, so dismissing the app or saying "no" cannot lose it.
+     */
     fun saveMedia(kind: String, at: Long, media: String, labels: List<String>, ocr: String,
-                  packing: Boolean = false, language: Language = Language.ENGLISH) = worker.execute {
+                  packing: Boolean = false, language: Language = Language.ENGLISH, planId: String = "") = worker.execute {
         val source = kind.replaceFirstChar { it.uppercase() }
-        val privateCapture = assistant.isPrivateScene(ocr)
-        if (kind == "video" || packing) {
-            if (review != null) {
-                analysing = false
-                deleteMedia(context, media)
-                return@execute
-            }
-            val clip = Event(media, at, source, "$source memory", kind, labels = labels,
-                ocr = ocr, media = media, isPrivate = privateCapture)
-            awaitingReviewVoice = false
-            val items = VisualPacking.candidates(clip)
-            reviewPacking = packing && items.isNotEmpty()
-            reviewLanguage = language
-            review = clip
-            analysing = false
-            val mine = latest.incrementAndGet()
-            running = mine
-            val prompt = reviewPrompt(clip, if (reviewPacking) items else labels)
-            val startWait = SystemClock.elapsedRealtime() + 1_500
-            while ((busy || speaking) && !hushed && SystemClock.elapsedRealtime() < startWait) Thread.sleep(20)
-            if (!hushed) {
-                mouth.say(prompt)
-                val spokenStart = SystemClock.elapsedRealtime() + 1_500
-                while (!phoneSpeaking && !hushed && SystemClock.elapsedRealtime() < spokenStart) Thread.sleep(20)
-                val spokenEnd = SystemClock.elapsedRealtime() + 12_000
-                while (phoneSpeaking && !hushed && SystemClock.elapsedRealtime() < spokenEnd) Thread.sleep(20)
-                if (!hushed && review?.id == clip.id) awaitingReviewVoice = true
-            }
-            return@execute
-        }
-        val event = memory.record(source, "$source memory", kind, labels = labels, ocr = ocr, media = media, at = at, privateCapture = privateCapture)
-        if (persist()) {
-            assistant.focus(event)
-            val summary = event.visualSummary()
-            lines += Line("Remember $kind", Reply(summary, Route.RECALL,
-                false, evidence = listOf(event.id)), null)
-            if (!busy && !speaking) mouth.say(summary)
-        } else {
-            memory.erase(setOf(event.id))
+        val clip = memory.record(source, "$source memory", kind, labels = labels, ocr = ocr, media = media,
+            at = at, privateCapture = assistant.isPrivateScene(ocr), planId = planId)
+        if (!persist()) {
+            memory.erase(setOf(clip.id))
             refresh()
             deleteMedia(context, media)
-            lines += Line("Remember photo", Reply("I couldn't save that photo.", Route.RECALL, false), null)
+            val message = "I couldn't save that $kind. Please try again."
+            lines += Line("Remember $kind", Reply(message, Route.RECALL, false), null)
+            analysing = false
+            if (!busy && !speaking) mouth.say(message)
+            return@execute
         }
+        assistant.focus(clip)
+        val candidates = if (packing) VisualPacking.candidates(clip) else emptyList()
+        awaitingReviewVoice = false
+        reviewLanguage = language
+        review = clip.takeIf { candidates.isNotEmpty() }
+        val summary = when {
+            candidates.isNotEmpty() -> reviewPrompt(clip, candidates)
+            language != Language.ENGLISH || clip.isPrivate -> clip.visualSummary(language)
+            else -> "$source saved. " + clip.visualSummary()
+        }
+        lines += Line("Remember $kind", Reply(summary, Route.RECALL, false, evidence = listOf(clip.id)), null)
         analysing = false
+        if (candidates.isEmpty()) {
+            // Queue the result even if the capture acknowledgement is still playing.
+            if (!busy) mouth.say(summary)
+            return@execute
+        }
+        val mine = latest.incrementAndGet()
+        running = mine
+        val startWait = SystemClock.elapsedRealtime() + 1_500
+        while ((busy || speaking) && !hushed && SystemClock.elapsedRealtime() < startWait) Thread.sleep(20)
+        if (!hushed && review?.id == clip.id) {
+            mouth.say(summary)
+            val spokenStart = SystemClock.elapsedRealtime() + 1_500
+            while (!phoneSpeaking && !hushed && SystemClock.elapsedRealtime() < spokenStart) Thread.sleep(20)
+            val spokenEnd = SystemClock.elapsedRealtime() + 12_000
+            while (phoneSpeaking && !hushed && SystemClock.elapsedRealtime() < spokenEnd) Thread.sleep(20)
+            if (!hushed && review?.id == clip.id) awaitingReviewVoice = true
+        }
     }
 
     private fun reviewPrompt(clip: Event, labels: List<String>): String {
         val names = labels.joinToString()
         return when (reviewLanguage) {
-            Language.HINDI -> when {
-                clip.isPrivate -> "निजी जानकारी मिली। इसे सेव करूँ?"
-                labels.isEmpty() -> "सामान साफ़ नहीं दिखा। इसे सेव करूँ?"
-                reviewPacking -> "$names दिखे। इसे सेव करके सामान पैकिंग लिस्ट में जोड़ दूँ?"
-                else -> "$names दिखे। इसे सेव करूँ?"
-            }
-            Language.HINGLISH -> when {
-                clip.isPrivate -> "Private text mila. Ise save karun?"
-                labels.isEmpty() -> "Kuch saaf nahi dikha. Ise save karun?"
-                reviewPacking -> "$names dikhe. Save karke packing list mein jod doon?"
-                else -> "$names dikhe. Ise save karun?"
-            }
-            else -> when {
-                clip.isPrivate -> "Private text detected. Keep this ${clip.kind}?"
-                labels.isEmpty() -> "I couldn't identify the items. You can enter them under Review list. Keep this ${clip.kind}?"
-                reviewPacking -> "I found $names. Keep this ${clip.kind} and add these to your packing list?"
-                else -> "I recognised $names. Keep this ${clip.kind}?"
-            }
+            Language.HINDI -> "सेव कर लिया। $names दिखे। इन्हें पैकिंग लिस्ट में जोड़ दूँ?"
+            Language.HINGLISH -> "Save kar liya. $names dikhe. Packing list mein jod doon?"
+            else -> "${clip.source} saved. I found $names. Add these to your packing list?"
         }
     }
 
-    fun decide(id: String, keep: Boolean) = finishReview(id, keep, emptyList())
-    fun approveItems(id: String, items: List<String>) = finishReview(id, true, items)
+    // A suggestion can be left behind when another capture starts. Its media stays in History.
+    fun dismissSuggestion() {
+        awaitingReviewVoice = false
+        review = null
+    }
 
-    private fun finishReview(id: String, keep: Boolean, items: List<String>) {
+    fun decide(id: String, add: Boolean) {
+        val clip = review?.takeIf { it.id == id } ?: return
+        finishReview(id, if (add) VisualPacking.candidates(clip) else emptyList(), ActionApproval.DETECTED)
+    }
+
+    fun approveItems(id: String, items: List<String>) = finishReview(id, items, ActionApproval.REVIEWED)
+
+    private fun finishReview(id: String, items: List<String>, approval: ActionApproval) {
         val clip = review?.takeIf { it.id == id } ?: return
         awaitingReviewVoice = false
         hush()
         worker.execute {
             if (review?.id == clip.id) {
-                val action = if (!keep) "Discard" else if (items.isEmpty()) "Keep" else "Keep and add items from"
-                lines += Line("$action ${clip.kind}", resolveReview(keep, items, ActionApproval.REVIEWED), null)
+                val action = if (items.isEmpty()) "Skip packing items" else "Add items from ${clip.kind}"
+                lines += Line(action, resolveReview(false, items, approval), null)
             }
         }
     }
 
-    private fun resolveReview(keep: Boolean, items: List<String>, approval: ActionApproval): Reply {
+    private fun resolveReview(discard: Boolean, items: List<String>, approval: ActionApproval): Reply {
         awaitingReviewVoice = false
         val clip = review ?: return Reply("No capture to review.", Route.RECALL, false)
-        if (!keep) {
+        if (discard) {
+            // Only explicit deletion of the current capture can remove saved media.
+            val before = memory.toJson()
+            val media = memory.erase(setOf(clip.id))
+            if (!persist()) {
+                memory.load(before)
+                refresh()
+                return Reply("I couldn’t delete the capture.", Route.RECALL, false)
+            }
             review = null
-            deleteMedia(context, clip.media)
+            media.forEach { deleteMedia(context, it) }
+            assistant.invalidateEvidence()
+            lines.removeAll { it.reply?.evidence?.contains(clip.id) == true }
             val message = when (reviewLanguage) {
                 Language.HINDI -> "हटा दिया।"
                 Language.HINGLISH -> "Hata diya."
@@ -539,31 +583,31 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             return Reply("Please remove private values from the list and try again.", Route.RECALL, false)
         }
         val changes = VisualPacking.additions(items, memory.events())
-        val event = memory.record(clip.source, clip.text, clip.kind, labels = clip.labels,
-            ocr = clip.ocr, media = clip.media, at = clip.at, privateCapture = clip.isPrivate)
         val list = if (changes.isEmpty()) null else memory.applyAction(clip.source, "Added from ${clip.kind}",
-            "packing", changes, approval, capture = event)
+            "packing", changes, approval, capture = clip)
         if (changes.isNotEmpty() && list == null) {
-            memory.erase(setOf(event.id))
-            return Reply("Nothing saved. Review the item names and try again.", Route.RECALL, false)
+            return Reply("Capture saved. Check the item names and try again.", Route.RECALL, false)
         }
-        val evidence = listOfNotNull(list?.id, event.id)
-        if (!persist()) {
-            memory.erase(evidence.toSet())
+        if (list != null && !persist()) {
+            memory.erase(setOf(list.id))
             refresh()
-            return Reply("I couldn't save the ${clip.kind}. Please try again.", Route.RECALL, false)
+            return Reply("Capture saved. I couldn’t update your packing list.", Route.RECALL, false)
         }
         review = null
-        assistant.focus(event)
+        assistant.focus(clip)
         val names = changes.joinToString { it.item }
         val result = when {
-            changes.isEmpty() && items.isNotEmpty() -> "Saved. Those items are already on your packing list."
-            changes.isEmpty() -> "${clip.source} saved. " + event.visualSummary()
-            reviewLanguage == Language.HINDI -> "सेव कर लिया। पैकिंग लिस्ट में $names जोड़ दिए।"
-            reviewLanguage == Language.HINGLISH -> "Save kar liya. Packing list mein $names jod diye."
-            else -> "${clip.source} saved. Added $names to your packing list."
+            items.isEmpty() -> when (reviewLanguage) {
+                Language.HINDI -> "पैकिंग लिस्ट नहीं बदली। फ़ाइल फ़ोन पर सेव है।"
+                Language.HINGLISH -> "Packing list nahi badli. File phone par save hai."
+                else -> "${clip.source} saved. Your packing list is unchanged."
+            }
+            changes.isEmpty() -> "Those items are already on your packing list."
+            reviewLanguage == Language.HINDI -> "पैकिंग लिस्ट में $names जोड़ दिए।"
+            reviewLanguage == Language.HINGLISH -> "Packing list mein $names jod diye."
+            else -> "Added $names to your packing list."
         }
-        return Reply(result, Route.RECALL, false, evidence = evidence)
+        return Reply(result, Route.RECALL, false, evidence = listOfNotNull(list?.id, clip.id))
     }
 
     /** Tap to interrupt. */
@@ -596,9 +640,9 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     private companion object {
         val COMMON_HINTS = listOf("Buddy", "PIN", "OTP", "ATM PIN", "UPI PIN", "I packed", "I unpacked",
             "second recording", "do a recording", "record a video", "click photo", "click a photo", "screen recording", "voice recording", "record my screen",
-            "do a screen recording", "start screen recording", "what time is it", "current time",
+            "do a screen recording", "start screen recording", "do a voice recording", "a voice recording", "what time is it", "current time",
             "today's date", "what have I stored", "what did I save", "record my voice", "play it back", "find items", "search items",
-            "recording kar do", "photo kheecho", "packing list",
+            "recording kar do", "photo kheecho", "packing list", "remind me of the items", "going to Juhu",
             "Juhu", "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
         val WITH_PERSON = Regex("""\bwith\s+([\p{L}\p{M}]+)""", RegexOption.IGNORE_CASE)
         val PROPER_NOUN = Regex("""\p{Lu}\p{L}{2,}""")

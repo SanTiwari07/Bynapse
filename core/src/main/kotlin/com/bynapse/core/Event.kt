@@ -14,12 +14,13 @@ data class Event(
     val changes: List<Change> = emptyList(), val labels: List<String> = emptyList(),
     val ocr: String = "", val media: String = "", val isPrivate: Boolean = false,
     val previous: String = "",
+    val planId: String = "",
 ) {
     val isRecording get() = kind == "voice" || kind == "screen"
     fun date(zone: ZoneId) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
 
     internal fun json() = JSONObject().put("id", id).put("at", at).put("source", source)
-        .put("text", text).put("kind", kind).put("previous", previous)
+        .put("text", text).put("kind", kind).put("previous", previous).put("planId", planId)
         .put("labels", JSONArray(labels)).put("ocr", ocr).put("media", media).put("private", isPrivate)
         .put("changes", JSONArray(changes.map {
             JSONObject().put("item", it.item).put("action", it.action).put("value", it.value)
@@ -34,7 +35,7 @@ data class Event(
                     val row = changes.getJSONObject(it)
                     Change(row.getString("item"), row.getString("action"), row.getString("value"))
                 }, List(labels.length(), labels::getString), obj.getString("ocr"), obj.getString("media"),
-                obj.getBoolean("private"), obj.optString("previous"))
+                obj.getBoolean("private"), obj.optString("previous"), obj.optString("planId"))
         }
     }
 }

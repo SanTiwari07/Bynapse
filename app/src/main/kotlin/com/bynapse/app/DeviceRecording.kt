@@ -20,6 +20,7 @@ import android.view.Surface
 import android.view.WindowManager
 import androidx.compose.runtime.*
 import com.bynapse.core.Event
+import com.bynapse.core.Language
 import com.bynapse.core.Reply
 import com.bynapse.core.Route
 
@@ -161,7 +162,7 @@ internal class DeviceRecording(private val app: BynapseApplication) {
             saving = false
             return
         }
-        app.buddy.saveRecording(kind, file, lengthMs, current.identifyItems) { event ->
+        app.buddy.saveRecording(kind, file, lengthMs, current.identifyItems, Language.of(current.text)) { event ->
             main.post {
                 request = null
                 saving = false

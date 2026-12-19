@@ -24,7 +24,9 @@ internal class Recall(private val memory: Memory) {
     }
 
     fun answer(user: String, source: String, route: Route): Reply? {
-        val q = SpokenCommand.body(user)
+        val original = SpokenCommand.body(user)
+        val request = VisualRequest.capture(original, voice = source == "Voice")
+        val q = request?.command ?: original
         PhoneClock.answer(q, memory)?.let { return Reply(it, Route.CHAT, false, note = "Phone clock") }
         val events = memory.events()
         fun reply(text: String, ids: List<String> = emptyList(), expand: Boolean = false) =
@@ -56,11 +58,36 @@ internal class Recall(private val memory: Memory) {
             }
             return reply(answer, found.map(Event::id), true)
         }
-        VideoCommand.playbackKind(q)?.let { kind ->
+        val language = Language.of(user)
+        fun playback(kind: String): Reply {
             val clip = events.lastOrNull { it.isRecording && (kind == "latest" || it.kind == kind) }
-                ?: return reply("There’s no matching recording on this phone yet.")
-            return reply("Playing your ${clip.kind} recording.", listOf(clip.id)).copy(playBack = true)
+                ?: return reply(when (language) {
+                    Language.HINDI -> "इस फ़ोन पर ऐसी कोई रिकॉर्डिंग नहीं मिली।"
+                    Language.HINGLISH -> "Is phone par aisi koi recording nahi mili."
+                    else -> "There’s no matching recording on this phone yet."
+                })
+            val line = when (language) {
+                Language.HINDI -> "आपकी रिकॉर्डिंग चला रहा हूँ।"
+                Language.HINGLISH -> "Aapki ${clip.kind} recording chala raha hoon."
+                else -> "Playing your ${clip.kind} recording."
+            }
+            return reply(line, listOf(clip.id)).copy(playBack = true)
         }
+        fun camera(kind: String, line: String, seconds: Int = VideoCommand.DEFAULT): Reply {
+            val packing = SceneCommand.wantsItems(q)
+            val plan = request?.plan?.let { memory.remember(it, false, source).event() }
+                ?: events.lastOrNull { (request?.remind == true || packing) &&
+                    it.id in last && it.kind == "note" && !it.isPrivate &&
+                    it.date(memory.zone) == memory.today() && RecallPersonal.tripStatement(SpokenCommand.body(it.text)) }
+            val spoken = if (request?.remind != true) line else when (language) {
+                Language.ENGLISH -> "$line I’ll remember the items I can identify."
+                Language.HINGLISH -> "$line Jo samaan dikhega, yaad rakhunga."
+                Language.HINDI -> "$line जो सामान दिखेगा, याद रखूँगा।"
+            }
+            return Reply(spoken, Route.READ_SCENE, false, capture = kind, seconds = seconds,
+                packingReview = packing, identifyItems = request?.remind == true, planId = plan?.id.orEmpty())
+        }
+        VideoCommand.playbackKind(q)?.let { return playback(it) }
         val strict = VideoCommand.recording(q)
         val strictVideo = if (strict == null) VideoCommand.seconds(q) else null
         // Noisy speech: look again before asking for a duration or handing this to the language model.
@@ -68,11 +95,7 @@ internal class Recall(private val memory: Memory) {
         // "Start recording my phone screen" also looks like a camera command. The screen wins.
         val heard = loose.takeIf { (strictVideo ?: 0) == 0 || it is CaptureIntent.Start && it.kind in setOf("screen", "voice") }
         when (heard) {
-            is CaptureIntent.Play -> {
-                val clip = events.lastOrNull { it.isRecording && (heard.kind == "latest" || it.kind == heard.kind) }
-                    ?: return reply("There’s no matching recording on this phone yet.")
-                return reply("Playing your ${clip.kind} recording.", listOf(clip.id)).copy(playBack = true)
-            }
+            is CaptureIntent.Play -> return playback(heard.kind)
             CaptureIntent.Help -> return reply(Capability.help(Language.of(user)))
             CaptureIntent.Clarify -> return reply(Capability.clarify(Language.of(user)))
             CaptureIntent.Declined -> return reply("Okay, I won’t record anything.")
@@ -84,10 +107,28 @@ internal class Recall(private val memory: Memory) {
             VideoCommand.Recording(start.kind, start.seconds, start.playAfter, start.kind == "screen" && start.identifyItems) else strict
         device?.let { request ->
             val seconds = request.seconds
-            if (seconds == 0) return reply("Choose one duration from 1 to ${VideoCommand.MAX} seconds.")
-            val line = if (request.identifyItems) "Approve screen sharing. I’ll record for $seconds seconds and identify the items."
-                else if (request.kind == "screen") "Approve screen sharing to record for $seconds seconds."
-                else "Recording your voice for $seconds seconds."
+            if (seconds == 0) return reply(when (language) {
+                Language.HINDI -> "१ से ${VideoCommand.MAX} सेकंड तक का समय बताइए।"
+                Language.HINGLISH -> "1 se ${VideoCommand.MAX} second tak ka time batao."
+                else -> "Choose one duration from 1 to ${VideoCommand.MAX} seconds."
+            })
+            val line = when (language) {
+                Language.HINDI -> when {
+                    request.identifyItems -> "स्क्रीन शेयर करने की अनुमति दें। $seconds सेकंड रिकॉर्ड करके सामान पहचानूँगा।"
+                    request.kind == "screen" -> "$seconds सेकंड की रिकॉर्डिंग के लिए स्क्रीन शेयर करने की अनुमति दें।"
+                    else -> "$seconds सेकंड के लिए आपकी आवाज़ रिकॉर्ड कर रहा हूँ।"
+                }
+                Language.HINGLISH -> when {
+                    request.identifyItems -> "Screen share karne ki permission dein. $seconds second record karke items bataunga."
+                    request.kind == "screen" -> "$seconds second ki recording ke liye screen share karne ki permission dein."
+                    else -> "$seconds second ke liye aapki awaaz record kar raha hoon."
+                }
+                else -> when {
+                    request.identifyItems -> "Approve screen sharing. I’ll record for $seconds seconds and identify the items."
+                    request.kind == "screen" -> "Approve screen sharing to record for $seconds seconds."
+                    else -> "Recording your voice for $seconds seconds."
+                }
+            }
             return Reply(line, Route.READ_SCENE, false, capture = request.kind, seconds = seconds,
                 playBack = request.playAfter, identifyItems = request.identifyItems)
         }
@@ -102,9 +143,12 @@ internal class Recall(private val memory: Memory) {
                 Language.HINGLISH -> "$seconds second ka video record kar raha hoon."
                 else -> "Recording for $seconds seconds."
             }
-            return Reply(line, Route.READ_SCENE, false, capture = "video", seconds = seconds, packingReview = SceneCommand.wantsItems(q))
+            return camera("video", line, seconds)
         }
         val scene = SceneCommand.capture(q) ?: start?.takeIf { it.kind == "photo" }?.kind
+        // "This" in a sign command refers to the camera, even if the previous
+        // answer cited a packing item. Let the dedicated READ_SCENE route handle it.
+        if (scene == "sign") return null
         if (scene == "scan") {
             val line = when (Language.of(q)) {
                 Language.HINDI -> "पैकिंग लिस्ट स्कैन करने के लिए कैमरा खोल रहा हूँ।"
@@ -115,18 +159,19 @@ internal class Recall(private val memory: Memory) {
         }
         // A bare list request can refer to the capture we just discussed. An explicit
         // "take a photo and list items" always requests a new capture.
+        val trip = VisualRequest.destination(q)
         val listRequest = VisualPacking.asksForList(q)
-        if (listRequest && start == null && (scene == null || SceneCommand.isItemSearch(q))) {
+        if (trip == null && listRequest && start == null && (scene == null || SceneCommand.isItemSearch(q))) {
             val screen = when {
                 "screen recording" in q -> events.lastOrNull { it.kind == "screen" }
                 !photoWord.containsMatchIn(q) && !videoWord.containsMatchIn(q) ->
                     events.lastOrNull { it.kind == "screen" && it.id in last }
                 else -> null
             }
-            if (screen != null) return reply(screen.screenItems(), listOf(screen.id))
+            if (screen != null) return reply(screen.screenItems(language), listOf(screen.id))
             if ("screen recording" in q) return reply("There’s no saved screen recording yet.")
         }
-        val followUp = listRequest && start == null && !photoWord.containsMatchIn(q) && !videoWord.containsMatchIn(q) &&
+        val followUp = trip == null && listRequest && start == null && !photoWord.containsMatchIn(q) && !videoWord.containsMatchIn(q) &&
             events.any { it.id in last && !it.isRecording && it.media.isNotBlank() }
         if (scene == "photo" && !followUp) {
             val line = when (Language.of(q)) {
@@ -134,7 +179,7 @@ internal class Recall(private val memory: Memory) {
                 Language.HINGLISH -> "Photo le raha hoon."
                 else -> "Opening the camera."
             }
-            return Reply(line, Route.READ_SCENE, false, capture = "photo", packingReview = SceneCommand.wantsItems(q))
+            return camera("photo", line)
         }
 
         val days = SpokenDate.past(q, memory.today())
@@ -158,11 +203,15 @@ internal class Recall(private val memory: Memory) {
         val addItems = VisualPacking.addRequest(q)
         if (seen != null || visualQuery.containsMatchIn(q) || listRequest || addItems) {
             val kind = when {
+                VisualRequest.anyCamera(q) -> null
                 videoWord.containsMatchIn(q) -> "video"
                 photoWord.containsMatchIn(q) -> "photo"
                 else -> null
             }
-            val captures = dated.filter { !it.isRecording && it.media.isNotBlank() && (kind == null || it.kind == kind) }
+            val plans = if (trip == null) emptySet() else events.filter { it.kind == "note" && !it.isPrivate &&
+                RecallPersonal.tripDestination(SpokenCommand.body(it.text))?.let(RecallPersonal::placeKey) == RecallPersonal.placeKey(trip) }.map { it.id }.toSet()
+            val captures = dated.filter { !it.isRecording && it.media.isNotBlank() && (kind == null || it.kind == kind) &&
+                (trip == null || it.planId in plans) }
             val item = seen?.groupValues?.get(1)?.let(Personal::canonical)
             val pool = if ("last" in q || "latest" in q) captures.takeLast(1) else captures
             val event = if (addItems || followUp) pool.lastOrNull { it.id in last } else pool.lastOrNull { e -> item == null || e.labels.any { Personal.canonical(it) == item } }
@@ -264,10 +313,24 @@ internal class Recall(private val memory: Memory) {
     }
 }
 
-fun Event.screenItems(): String = if (labels.isEmpty()) "I have no identified items for that screen recording."
-    else "I spotted ${labels.joinToString()} on screen."
+fun Event.screenItems(language: Language = Language.ENGLISH): String = when (language) {
+    Language.HINDI -> if (labels.isEmpty()) "स्क्रीन पर सामान साफ़ नहीं दिखा।" else "स्क्रीन पर ${labels.joinToString()} दिखे।"
+    Language.HINGLISH -> if (labels.isEmpty()) "Screen par kuch saaf nahi dikha." else "Screen par ${labels.joinToString()} dikhe."
+    else -> if (labels.isEmpty()) "I have no identified items for that screen recording."
+        else "I spotted ${labels.joinToString()} on screen."
+}
 
-fun Event.visualSummary(): String = when {
+fun Event.visualSummary(language: Language = Language.ENGLISH): String = when {
+    language == Language.HINDI -> when {
+        isPrivate -> "इसे फ़ोन पर निजी रखा है।"
+        labels.isEmpty() -> "सेव कर लिया। कोई चीज़ साफ़ नहीं दिखी।"
+        else -> "सेव कर लिया। मुझे ${labels.joinToString()} दिखे।"
+    }
+    language == Language.HINGLISH -> when {
+        isPrivate -> "Ise phone par private rakha hai."
+        labels.isEmpty() -> "Save kar liya. Kuch saaf nahi dikha."
+        else -> "Save kar liya. Mujhe ${labels.joinToString()} dikhe."
+    }
     isPrivate -> "Private $kind saved on this phone."
     labels.isEmpty() -> "I couldn't identify any objects confidently in this $kind."
     previous.isNotBlank() -> "Your $kind labels are ${labels.joinToString()}."

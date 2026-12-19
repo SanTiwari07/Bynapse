@@ -196,7 +196,7 @@ internal fun ItemsEditor(old: String, list: Map<String, Boolean>, close: () -> U
             }
             save(changes)
             close()
-        }, enabled = valid) { Text(if (fromCapture) "Keep & add ${names.size}" else if (adding) "Add ${names.size}" else "Save") } },
+        }, enabled = valid) { Text(if (fromCapture || adding) "Add ${names.size}" else "Save") } },
         dismissButton = { TextButton(close) { Text("Cancel") } })
 }
 
@@ -208,7 +208,7 @@ internal fun CaptureReview(clip: Event, state: ScreenState, actions: ScreenActio
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!clip.isPrivate) com.bynapse.app.MediaView(clip.media, clip.kind == "video", false)
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
-                Text("${clip.source} review", fontWeight = FontWeight.SemiBold)
+                Text("${clip.source} saved · Packing suggestions", fontWeight = FontWeight.SemiBold)
                 Text(when {
                     clip.isPrivate -> "Private text detected. Items hidden."
                     clip.labels.isEmpty() -> "No clear objects. Try a closer view or enter items."
@@ -218,10 +218,11 @@ internal fun CaptureReview(clip: Event, state: ScreenState, actions: ScreenActio
             }
         }
         FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ actions.pauseReview(); actions.decide(clip.id, false) }) { Text("Discard") }
-            TextButton({ actions.pauseReview(); actions.decide(clip.id, true) }) { Text("Keep only") }
-            if (!clip.isPrivate) Button({ actions.pauseReview(); editing = true }, contentPadding = PaddingValues(10.dp)) {
-                Text("Review list")
+            TextButton({ actions.pauseReview(); actions.decide(clip.id, false) }) { Text("Skip") }
+            if (!clip.isPrivate) {
+                TextButton({ actions.pauseReview(); editing = true }) { Text("Edit items") }
+                Button({ actions.pauseReview(); actions.decide(clip.id, true) },
+                    contentPadding = PaddingValues(10.dp)) { Text("Add items") }
             }
         }
     }

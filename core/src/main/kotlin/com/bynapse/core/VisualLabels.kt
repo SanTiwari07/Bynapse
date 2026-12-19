@@ -54,7 +54,7 @@ object VisualPacking {
     fun asksForList(q: String): Boolean {
         val command = VideoCommand.command(q)
         val words = SpokenDigits.tokens(command)
-        return (words.any { it in media } && words.any { it in listing || it in question } &&
+        return VisualRequest.asksForItems(command) || (words.any { it in media } && words.any { it in listing || it in question } &&
             (words.any { it in objects } || words.any { it in reference })) ||
             SceneCommand.isItemSearch(command) || listAlone.matches(command) || listHindi.matches(command) || followUp.matches(command)
     }
