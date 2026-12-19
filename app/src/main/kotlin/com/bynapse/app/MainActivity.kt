@@ -157,6 +157,17 @@ class MainActivity : ComponentActivity() {
             delay(120) // Let the tone finish, so the recognizer does not hear it.
             if (!looking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
         }
+        LaunchedEffect(buddy.awaitingReviewVoice, onScreen, listening, looking, speaking, pending) {
+            if (buddy.awaitingReviewVoice && onScreen && !listening && !looking && !speaking && !pending) {
+                buddy.clearReviewVoicePrompt()
+                delay(180)
+                if (!looking && !listening && buddy.review != null) {
+                    ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+                    delay(120)
+                    if (!looking && !listening && buddy.review != null) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+                }
+            }
+        }
         val mode = cameraMode
         val started = captureAt
         BynapseScreen(

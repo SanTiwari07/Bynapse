@@ -56,6 +56,10 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         private set
     var review by mutableStateOf<Event?>(null)
         private set
+    var awaitingReviewVoice by mutableStateOf(false)
+        private set
+
+    fun clearReviewVoicePrompt() { awaitingReviewVoice = false }
     private var canWrite = true
     private val worker = Executors.newSingleThreadExecutor()
     private var file = MemoryFile(context, memoryName)
@@ -291,25 +295,40 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             review?.let { deleteMedia(context, it.media) }
             val clip = Event(media, at, "Video", "Video memory", kind, labels = labels,
                 ocr = ocr, media = media, isPrivate = SceneText(ocr).looksPrivate)
+            awaitingReviewVoice = false
             review = clip
-            if (!busy && !speaking) {
-                val details = when {
-                    clip.isPrivate -> "Private text detected."
-                    labels.isEmpty() -> "No clear objects detected."
-                    else -> "I recognised ${labels.joinToString()}."
-                }
+            val mine = latest.incrementAndGet()
+            running = mine
+            val details = when {
+                clip.isPrivate -> "Private text detected."
+                labels.isEmpty() -> "No clear objects detected."
+                else -> "I recognised ${labels.joinToString()}."
+            }
+            val startWait = SystemClock.elapsedRealtime() + 1_500
+            while ((busy || speaking) && !hushed && SystemClock.elapsedRealtime() < startWait) Thread.sleep(20)
+            if (!hushed) {
                 mouth.say("$details Do you want to keep this video?")
+                val spokenStart = SystemClock.elapsedRealtime() + 1_500
+                while (!phoneSpeaking && !hushed && SystemClock.elapsedRealtime() < spokenStart) Thread.sleep(20)
+                val spokenEnd = SystemClock.elapsedRealtime() + 12_000
+                while (phoneSpeaking && !hushed && SystemClock.elapsedRealtime() < spokenEnd) Thread.sleep(20)
+                if (!hushed && review?.id == clip.id) awaitingReviewVoice = true
             }
             return@execute
         }
         val source = kind.replaceFirstChar { it.uppercase() }
         val event = memory.record(source, "$source memory", kind, labels = labels, ocr = ocr, media = media, at = at)
         assistant.focus(event)
-        if (persist()) lines += Line("Remember $kind", Reply(event.visualSummary(), Route.RECALL,
-            false, evidence = listOf(event.id)), null)
+        if (persist()) {
+            val summary = event.visualSummary()
+            lines += Line("Remember $kind", Reply(summary, Route.RECALL,
+                false, evidence = listOf(event.id)), null)
+            if (!busy && !speaking) mouth.say(summary)
+        }
     }
 
     fun decide(keep: Boolean) {
+        awaitingReviewVoice = false
         hush()
         worker.execute {
             if (review != null) lines += Line(if (keep) "Keep video" else "Discard video", resolveReview(keep), null)
@@ -317,6 +336,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     private fun resolveReview(keep: Boolean): Reply {
+        awaitingReviewVoice = false
         val clip = review ?: return Reply("No video to review.", Route.RECALL, false)
         review = null
         if (!keep) {

@@ -23,10 +23,31 @@ internal object Sums {
         "दस" to 10, "बीस" to 20, "पच्चीस" to 25, "पचास" to 50, "सौ" to 100,
     )
 
-    /** Null unless the whole question is one sum. */
-    fun answer(question: String, language: Language): String? {
-        val sum = SpokenDigits.normalize(question).replace(Regex("""(?<=\d),(?=\d)"""), "")
+    private val PREV_REF = Regex(
+        """\b(?:(?:the |my )?(?:previous|last|earlier) (?:answer|result|number|value)|the (?:answer|result)|that|it|usko|usme|usmein|pichla jawab|pichle jawab)\b|पिछला जवाब|उसमें|उसको""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val LEADING_OP = Regex("""^(?:[×*÷/+\-−]|times|multiplied by|multiply by|into|divided by|divide by|plus|add|minus|subtract|guna|bhaag|jod|गुना|गुणा|भाग|प्लस|जोड़|माइनस)\b""", RegexOption.IGNORE_CASE)
+    private val NUMBER_TOKEN = Regex("""-?\d+(?:\.\d+)?""")
+
+    /** Null unless the whole question is one sum. Resolves follow-ups using [previousAnswer] when present. */
+    fun answer(question: String, language: Language, previousAnswer: String? = null): String? {
+        var prepared = SpokenDigits.normalize(question).replace(Regex("""(?<=\d),(?=\d)"""), "")
+        val prevNum = previousAnswer?.let { NUMBER_TOKEN.findAll(it).lastOrNull()?.value }
+        if (prevNum != null) {
+            if (PREV_REF.containsMatchIn(prepared)) {
+                prepared = prepared.replace(PREV_REF, prevNum)
+            }
+        }
+        var sum = prepared
             .replace(FILLER, " ").trim().trimEnd('.').replace(Regex("\\s+"), " ")
+        if (prevNum != null && LEADING_OP.containsMatchIn(sum)) {
+            sum = "$prevNum $sum"
+        }
+        sum = sum.replace(Regex("""\bmultiply\s+by\b""", RegexOption.IGNORE_CASE), "multiplied by")
+            .replace(Regex("""\bdivide\s+by\b""", RegexOption.IGNORE_CASE), "divided by")
+            .replace(Regex("""\badd\b""", RegexOption.IGNORE_CASE), "plus")
+            .replace(Regex("""\bsubtract\b""", RegexOption.IGNORE_CASE), "minus")
         val value = solve(sum) ?: return null
         val shown = value.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
         return when (language) {

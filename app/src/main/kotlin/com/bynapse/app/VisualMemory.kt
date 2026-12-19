@@ -87,7 +87,7 @@ private class Detector(context: Context) : AutoCloseable {
         val count = FloatArray(1)
         engine.runForMultipleInputsOutputs(arrayOf(rgb), mapOf(1 to classes, 2 to scores, 3 to count))
         return (0 until count[0].toInt().coerceIn(0, 25)).mapNotNull { i ->
-            if (scores[0][i] >= .48f) names.getOrNull(classes[0][i].toInt()) else null
+            if (scores[0][i] >= .38f) names.getOrNull(classes[0][i].toInt()) else null
         }
     }
 
@@ -117,11 +117,12 @@ internal fun rememberVideo(context: Context, recording: ParcelFileDescriptor): V
     }
     Os.lseek(recording.fileDescriptor, 0, OsConstants.SEEK_SET)
     val bytes = ParcelFileDescriptor.AutoCloseInputStream(recording.dup()).use { it.readBytes() }
-    return saveVisual(context, bytes, samples.firstOrNull() ?: requireNotNull(cover), samples)
+    val bestCover = samples.firstOrNull() ?: requireNotNull(cover)
+    return saveVisual(context, bytes, bestCover, samples.ifEmpty { listOf(bestCover) })
 }
 
 internal fun rememberPhoto(context: Context, frame: Bitmap): VisualResult =
-    saveVisual(context, frame.jpeg(), frame, listOf(frame).filter { it.clearFrame() })
+    saveVisual(context, frame.jpeg(), frame, listOf(frame))
 
 private fun saveVisual(context: Context, bytes: ByteArray, cover: Bitmap, frames: List<Bitmap>): VisualResult {
     val id = UUID.randomUUID().toString()

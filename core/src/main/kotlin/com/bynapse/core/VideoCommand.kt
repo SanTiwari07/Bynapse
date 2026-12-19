@@ -7,8 +7,8 @@ object VideoCommand {
     private val plain = Regex("""(?:^|\b)(?:record (?:a |the |this |one |ek )?(?:short )?(?:video|clip)|start (?:a )?(?:video|recording)|take (?:a )?video|make (?:a )?video|remember what (?:i am|i'm) showing you|video (?:record|bana|le|shuru) ?(?:karo|kar|lo|do)?|recording (?:shuru|start) karo|वीडियो (?:रिकॉर्ड|बनाओ)|रिकॉर्ड करो)\b""")
     private const val TIME = """([\p{L}\p{M}\d]+(?: [\p{L}\p{M}]+)?)[ -]?(?:seconds?|secs?|s|सेकंड|सेकेंड)"""
     private val duration = listOf(
-        Regex("record(?: a video| video)?(?: for)? $TIME"),
-        Regex("record (?:a )?$TIME video"),
+        Regex("record(?:ing)?(?: a| the| this)?(?: short)?(?: video| clip)?(?: for)? $TIME"),
+        Regex("record(?:ing)? (?:a |the )?$TIME (?:video|clip)"),
         Regex("$TIME (?:ka |का )?(?:video record karo|वीडियो रिकॉर्ड करो)"),
         Regex("(?:video|वीडियो) $TIME (?:ke liye |के लिए )?(?:record karo|रिकॉर्ड करो)")
     )
@@ -31,11 +31,18 @@ object VideoCommand {
         }
     }
 
-    fun decision(text: String): Boolean? = when (SpokenDigits.tokens(text).joinToString(" ").removePrefix("hey buddy ")) {
-        "yes", "yes keep it", "keep", "keep it", "keep video", "save", "save it", "save video",
-        "haan", "rakh lo", "save karo", "हाँ", "हां", "सेव करो", "रख लो" -> true
-        "no", "discard", "discard it", "delete it", "cancel", "no discard it", "nahi", "nahin",
-        "नहीं", "हटा दो", "hata do" -> false
-        else -> null
+    private val questionStart = Regex("""^(?:did|have|has|was|were|is|are|what|where|when|how|why|kya|क्या)\b""")
+    private val rejectWords = Regex("""\b(?:no|nope|nah|dont|don't|do not|not|never|discard|delete|remove|cancel|drop|trash|nahi|nahin|mat|hata|hatao)\b|नहीं|मत|हटा""")
+    private val keepWords = Regex("""\b(?:yes|yeah|yep|yup|sure|ok|okay|keep|save|store|remember|haan|ha|rakh|rakho|rakhna)\b|हाँ|हां|रख|सेव""")
+
+    fun decision(text: String): Boolean? {
+        val clean = text.lowercase().trim(' ', '?', '.', '!', '।')
+            .removePrefix("hey buddy").trimStart(' ', ',')
+        if (clean.isBlank() || questionStart.containsMatchIn(clean)) return null
+        return when {
+            rejectWords.containsMatchIn(clean) -> false
+            keepWords.containsMatchIn(clean) -> true
+            else -> null
+        }
     }
 }

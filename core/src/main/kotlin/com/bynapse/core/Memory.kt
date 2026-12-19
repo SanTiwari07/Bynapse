@@ -24,9 +24,50 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     fun today(): LocalDate = Instant.ofEpochMilli(clockMs()).atZone(zone).toLocalDate()
 
     private val local = mutableListOf<Event>()
+    private val qa = mutableListOf<QaEntry>()
     private var nextId = 1
 
+    data class QaEntry(val user: String, val buddy: String, val at: Long)
+
     @Synchronized fun events(): List<Event> = (facts.map(Fact::event) + local).sortedBy { it.at }
+    @Synchronized fun recentQa(limit: Int = 6): List<QaEntry> = qa.takeLast(limit)
+
+    @Synchronized fun recordQa(user: String, buddy: String, at: Long = clockMs()) {
+        val u = user.trim()
+        val b = buddy.trim()
+        if (u.isEmpty() || b.isEmpty()) return
+        qa += QaEntry(u, b, at)
+        while (qa.size > 200) qa.removeAt(0)
+    }
+
+    /** Lightweight local RAG: retrieves the most relevant stored Q&A turns by keyword overlap and recency. */
+    @Synchronized fun retrieveQa(query: String, limit: Int = 4, excludeRecent: Int = 0): List<QaEntry> {
+        val pool = if (excludeRecent > 0 && qa.size > excludeRecent) qa.dropLast(excludeRecent) else qa.toList()
+        if (pool.isEmpty()) return emptyList()
+        val terms = ragTokens(query)
+        if (terms.isEmpty()) return pool.takeLast(limit)
+        return pool.mapIndexedNotNull { idx, entry ->
+            val doc = ragTokens("${entry.user} ${entry.buddy}")
+            val overlap = terms.count { it in doc }
+            if (overlap == 0) null else (overlap * 1000 + idx) to entry
+        }.sortedByDescending { it.first }.take(limit).map { it.second }.sortedBy { it.at }
+    }
+
+    /** Lightweight local RAG over saved public facts (beyond the recent window). */
+    @Synchronized fun retrieveFacts(query: String, limit: Int = 4): List<Fact> {
+        val pool = publicFacts()
+        if (pool.isEmpty()) return emptyList()
+        val terms = ragTokens(query)
+        if (terms.isEmpty()) return emptyList()
+        return pool.mapIndexedNotNull { idx, fact ->
+            val doc = ragTokens(fact.text)
+            val overlap = terms.count { it in doc }
+            if (overlap == 0) null else (overlap * 1000 + idx) to fact
+        }.sortedByDescending { it.first }.take(limit).map { it.second }.sortedBy { it.savedAtMs }
+    }
+
+    private fun ragTokens(text: String): Set<String> =
+        SpokenDigits.tokens(text).filter { it.length > 2 && it !in RAG_STOP }.toSet()
 
     @Synchronized fun remember(text: String, isPrivate: Boolean, source: String = "Typed"): Fact =
         Fact(nextId++, text.trim(), clockMs(), isPrivate, source).also { facts += it }
@@ -62,22 +103,38 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     @Synchronized fun toJson(): String = JSONArray(facts.map {
         JSONObject().put("id", it.id).put("text", it.text).put("at", it.savedAtMs).put("private", it.isPrivate)
             .put("source", it.source).put("previous", it.previous)
-    } + local.map(Event::json)).toString()
+    } + local.map(Event::json) + qa.map {
+        JSONObject().put("qa", true).put("u", it.user).put("b", it.buddy).put("at", it.at)
+    }).toString()
 
     @Synchronized fun load(json: String) {
         val array = JSONArray(json)
         val rows = List(array.length(), array::getJSONObject)
-        val (journal, notes) = rows.partition { it.has("kind") }
+        val (qaRows, rest) = rows.partition { it.optBoolean("qa", false) }
+        val (journal, notes) = rest.partition { it.has("kind") }
         val restored = journal.map(Event::load)
         val saved = notes.map {
             Fact(it.getInt("id"), it.getString("text"), it.getLong("at"), it.getBoolean("private"),
                 it.optString("source", "Unknown"), it.optString("previous"))
         }
+        val restoredQa = qaRows.map { QaEntry(it.getString("u"), it.getString("b"), it.optLong("at", 0L)) }
         local.clear()
         local.addAll(restored)
         facts.clear()
         facts.addAll(saved)
+        qa.clear()
+        qa.addAll(restoredQa.takeLast(200))
         nextId = (saved.maxOfOrNull { it.id } ?: 0) + 1
+    }
+
+    private companion object {
+        val RAG_STOP = setOf(
+            "the", "and", "for", "with", "that", "this", "from", "what", "when", "where", "who", "how",
+            "why", "was", "were", "are", "have", "has", "had", "did", "does", "can", "could", "would",
+            "should", "about", "into", "your", "mine", "you", "they", "them", "there", "then", "than",
+            "just", "also", "tell", "said", "told", "answer", "previous", "last", "buddy", "hey",
+            "kya", "hai", "hain", "tha", "thi", "the", "mein", "par", "aur", "batao",
+        )
     }
 }
 

@@ -30,8 +30,11 @@ class JournalTest {
         }
         assertNull(ask("Record for 50 seconds").capture)
         assertNull(ask("What did I record today?").capture)
-        for (text in listOf("Hey Buddy can you record a video", "Start recording", "Can you record a video for 8 seconds please"))
+        for (text in listOf("Hey Buddy can you record a video", "Start recording", "Can you record a video for 8 seconds please", "Recording for 5 sec and list items"))
             assertEquals(text, "video", ask(text).capture)
+        assertEquals(5, ask("Recording for 5 sec and list items").seconds)
+        assertEquals(false, VideoCommand.decision("I don't want to keep this video"))
+        assertEquals(true, VideoCommand.decision("Yes keep this video"))
         for (text in listOf("Hey Buddy, can you click the photo and see what item is in front of me?",
                 "Take a picture", "What can you see?", "Photo khicho"))
             assertEquals(text, "photo", ask(text).capture)
@@ -72,6 +75,17 @@ class JournalTest {
         ask("My PIN is 4829, compare my packing list in detail")
         assertEquals(1, sent.size)
         assertFalse(sent.any { "purple bench" in it || "wallet" in it || "packing list" in it || "4829" in it })
+    }
+
+    @Test fun durableMemoryFollowUpAndRagAcrossRestart() {
+        assertEquals("That's 4.", ask("What is 2 plus 2?").text)
+        // Simulate app restart: reload encrypted JSON into a fresh Memory and Assistant.
+        val reloaded = Memory().apply { load(memory.toJson()) }
+        val fresh = Assistant(reloaded, EgressGuard(SecretVault()), CloudGateway(EgressGuard(SecretVault()), CostMeter(), emptyMap()),
+            PhoneModel { _, _, _ -> }, { false })
+        val followUp = fresh.reply("Previous answer multiplied by 4", "Voice") {}
+        assertEquals("That's 16.", followUp.text)
+        assertTrue(reloaded.retrieveQa("2 plus 2").any { it.buddy == "That's 4." })
     }
 
     @Test fun datedCorrectionsAndPrivateSummary() {
