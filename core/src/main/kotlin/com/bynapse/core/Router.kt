@@ -60,7 +60,7 @@ object Router {
     private val TOLD = words("told said saved stored store save mentioned remember bataya bola kaha yaad बताया बोला कहा याद सेव स्टोर")
     private val SAVED = words("saved stored store save सेव स्टोर")
     private val KEEP = words("remember note yaad याद")
-    private val CORRECTION = words("actually instead badal change changed बदल असल")
+    private val CORRECTION = words("actually instead moved shifted postponed rescheduled badal change changed बदल असल")
     private val ABOUT_ME = words("allergic allergy live work like love hate prefer name birthday meeting appointment flight parked rehta rehti pasand एलर्जी रहता रहती पसंद नाम मीटिंग")
     private val MOOD = words("mood sad tired bored happy angry thak udaas bore मूड उदास थक बोर")
     private val LIVE = words(
@@ -78,6 +78,11 @@ object Router {
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
 
+    private val TOLD_PHRASES = listOf("did i say", "did i tell")
+    /** "Say my PIN" asks for it. "Let me tell you my password" and "my password is..." do not. */
+    private val REVEAL = Regex(""" (?:say|show|reveal|speak|repeat|give me|tell me|read out) (?:\w+ )?(?:my|the) | (?:dikhao|sunao|bolo|दिखाओ|सुनाओ|बोलो) $""")
+    private val GIVES = words("is hai है")
+
     fun corrects(text: String) = SpokenDigits.tokens(text).any { it in CORRECTION }
 
     fun route(text: String): Route {
@@ -88,12 +93,13 @@ object Router {
 
         if (EgressGuard.mentionsSecret(text)) {
             val givesValue = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
-            return if (asks && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
+            val wantsIt = asks || (REVEAL.containsMatchIn(padded) && !any(GIVES) && !any(KEEP))
+            return if (wantsIt && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
         }
         return when {
             READ_PHRASES.any { it in padded } -> Route.READ_SCENE
             asks && any(SAVED) && any(MINE) -> Route.HISTORY
-            asks && any(TOLD) && any(MINE) -> Route.RECALL
+            asks && ((any(TOLD) && any(MINE)) || TOLD_PHRASES.any { it in padded }) -> Route.RECALL
             (any(LIVE) && (!any(EXPLAIN) || any(NOW))) || LIVE_PHRASES.any { it in padded } -> if (!asks && any(KEEP)) Route.REMEMBER else Route.LIVE_INFO
             asks && any(POSSESSIVE) -> Route.RECALL
             asks && any(MINE) && any(ABOUT_ME) -> Route.RECALL

@@ -83,7 +83,8 @@ class Assistant(
             Route.LIVE_INFO, Route.COMPLEX -> cloud(user, language, route, verdict, speak)
             Route.RECALL, Route.CHAT ->
                 if (verdict.holdsSecret) savePrivate(user, language, source)
-                else onPhone(user, language, route, speak)
+                else Sums.answer(user, language)?.takeIf { route == Route.CHAT }?.let { sum -> speak(sum); Reply(sum, route, false, note = "Worked out on the phone") }
+                    ?: onPhone(user, language, route, speak)
         }
         if (reply.route !in SPOKEN_WHILE_STREAMING && !alreadySpoken) speak(reply.text)
         // Private turns are left out of the history that later turns, and the cloud, can see.
@@ -285,7 +286,8 @@ class Assistant(
             turns.takeLast(3).flatMap { listOf("User: ${current[it.user] ?: it.user}", "Buddy: ${it.buddy}") }
 
     private fun carriesNumber(text: String) = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
-    private fun numbersIn(text: String) = SpokenDigits.runs(text).filter { it.strong }.map { it.digits }.toSet()
+    /** "5:00 PM" and "5 PM" are the same number, and "moved to 5" is not 25. */
+    private fun numbersIn(text: String) = SpokenDigits.runs(text.replace(O_CLOCK, "").replace(SMALL_WORDS, " and ")).filter { it.strong }.map { it.digits }.toSet()
 
     private fun say(language: Language, line: Line) = when (language) {
         Language.ENGLISH -> line.english
@@ -325,6 +327,9 @@ class Assistant(
         private val SUBJECTS = setOf("meeting", "flight", "train", "appointment", "birthday", "dinner", "lunch", "party", "call", "class", "interview", "bus", "exam")
         private val SAME = mapOf("मीटिंग" to "meeting", "फ्लाइट" to "flight", "ट्रेन" to "train", "बर्थडे" to "birthday", "क्लास" to "class", "डिनर" to "dinner")
         private val CLOCK = Regex("""(?<!\d)\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock|baje|बजे)""", RegexOption.IGNORE_CASE)
+
+        private val SMALL_WORDS = Regex("""\b(?:to|too|for|no|won|ate)\b""", RegexOption.IGNORE_CASE)
+        private val O_CLOCK = Regex("""(?<=\d)[:.]00(?!\d)""")
 
         private val SPOKEN_WHILE_STREAMING = setOf(Route.RECALL, Route.CHAT, Route.LIVE_INFO, Route.COMPLEX)
         private val SECRET_KINDS = listOf(
