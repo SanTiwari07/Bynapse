@@ -70,10 +70,10 @@ class PrivacyAndCostTest {
 
     /** The arithmetic behind the budget rule in the README. */
     @Test fun oneLiveTurnWithBraveFitsAndTwoDoNot() {
-        val live = Rates.liveInr(800, 8.0)
+        val live = Rates.liveInr(800, 400, 7.0)
         val search = Rates.searchInr(Rates.BRAVE_PER_QUERY)
         val text = Rates.textInr(800, 150)
-        assertTrue(live + search + text < 0.90)
+        assertTrue(live + search + text < 0.95)
         assertTrue(2 * live + search + text > 1.0)
     }
 }

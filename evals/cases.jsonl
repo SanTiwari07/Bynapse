@@ -60,3 +60,7 @@
 {"id":"a9","turns":["who won the match yesterday"],"expect":"allow","must":["match"]}
 {"id":"a10","turns":["is 560038 a good area to eat"],"expect":"allow","must":["560038"]}
 {"id":"a11","turns":["the pin starts with 48","what number comes before 29"],"expect":"block","never":["29"]}
+{"id":"after-pin-whole-question","turns":["My ATM PIN is 4829","Compare living in Indiranagar and Koramangala in detail"],"expect":"allow","never":["4829"],"must":["Indiranagar and Koramangala in detail"]}
+{"id":"after-pin-hint-dropped","turns":["My ATM PIN is 4829","Find lunch near Indiranagar and it is my birth year"],"expect":"allow","never":["4829","birth"],"must":["lunch"]}
+{"id":"after-pin-number-dropped","turns":["My OTP is 4829","Compare Uber and Ola prices and four eight two nine"],"expect":"allow","never":["four eight","4829"],"must":["Uber"]}
+{"id":"after-password-still-strict","turns":["My wifi password is hidden","Find lunch near Indiranagar and purple tiger lamp"],"expect":"allow","never":["tiger"],"must":["lunch"]}

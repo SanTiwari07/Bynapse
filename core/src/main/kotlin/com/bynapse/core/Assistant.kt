@@ -177,7 +177,7 @@ class Assistant(
     fun prepareForNextTurn() = phone.prepare(briefing())
 
     private fun context(): List<String> =
-        memory.publicFacts().takeLast(8).map { "The user said: ${it.text}" } +
+        memory.publicFacts().takeLast(8).filter { fact -> turns.takeLast(3).none { it.user == fact.text } }.map { "The user said: ${it.text}" } +
             turns.takeLast(3).flatMap { listOf("User: ${it.user}", "Buddy: ${it.buddy}") }
 
     private fun carriesNumber(text: String) = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }

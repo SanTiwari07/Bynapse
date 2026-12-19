@@ -15,6 +15,7 @@ object Rates {
     const val LIVE_MODEL = "gemini-live-1"
     private const val LIVE_TEXT_IN_PER_M = 0.75
     private const val LIVE_AUDIO_OUT_PER_MIN = 0.018
+    private const val LIVE_TEXT_OUT_PER_M = 4.50
 
     const val SERPER_PER_QUERY = 0.001
     const val BRAVE_PER_QUERY = 0.005
@@ -22,14 +23,15 @@ object Rates {
     fun textInr(inputTokens: Int, outputTokens: Int) =
         (inputTokens * TEXT_IN_PER_M + outputTokens * TEXT_OUT_PER_M) / 1_000_000 * INR_PER_USD
 
-    fun liveInr(inputTokens: Int, spokenSeconds: Double) =
-        (inputTokens * LIVE_TEXT_IN_PER_M / 1_000_000 + spokenSeconds / 60 * LIVE_AUDIO_OUT_PER_MIN) * INR_PER_USD
+    /** The live model always thinks before it speaks, and thinking is billed as text output. */
+    fun liveInr(inputTokens: Int, thinkingTokens: Int, spokenSeconds: Double) =
+        ((inputTokens * LIVE_TEXT_IN_PER_M + thinkingTokens * LIVE_TEXT_OUT_PER_M) / 1_000_000 + spokenSeconds / 60 * LIVE_AUDIO_OUT_PER_MIN) * INR_PER_USD
 
     fun searchInr(usdPerQuery: Double) = usdPerQuery * INR_PER_USD
 }
 
 /** Reserves the worst case before a call, so a chat cannot drift past the limit and find out later. */
-class CostMeter(val limitInr: Double = 0.90) {
+class CostMeter(val limitInr: Double = 0.95) {
     private var settled = 0.0
     private var held = 0.0
 

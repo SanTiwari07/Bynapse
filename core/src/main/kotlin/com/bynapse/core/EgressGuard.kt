@@ -69,6 +69,7 @@ class EgressGuard(private val vault: SecretVault) {
     private var privateTurnsLeft = 0
     private var recentDigits = ""
     private var awaitingPassword = false
+    private var recentSecretIsNumber = false
 
     @Synchronized
     fun inspect(turn: String, context: List<String> = emptyList()): Verdict {
@@ -81,7 +82,12 @@ class EgressGuard(private val vault: SecretVault) {
 
         // A password can be any words at all, so a turn that mentions one is never split.
         val password = PASSWORD.find(SpokenDigits.normalize(turn))
-        val publicPart = if (guarded) publicRequests(turn) else turn.trim()
+        val publicPart = when {
+            !guarded -> turn.trim()
+            mentions || !recentSecretIsNumber -> publicRequests(turn)
+            else -> followUpRequest(turn)
+        }
+        if (mentions) recentSecretIsNumber = password == null
         val isPasswordItself = password == null && awaitingPassword && publicPart.isEmpty()
         if (password != null) learnPassword(password.groupValues[1]) else if (isPasswordItself) learnPassword(turn)
         awaitingPassword = password != null
@@ -141,6 +147,19 @@ class EgressGuard(private val vault: SecretVault) {
                 SpokenDigits.runs(clause).none { it.strong || it.digits.length >= 3 }
         }.joinToString(". ")
 
+    /**
+     * Soon after a PIN or OTP, but not naming it. "Compare Indiranagar and Koramangala" goes whole.
+     * A part that has a number, or may be about the secret ("and it is my birth year"), is still dropped.
+     */
+    private fun followUpRequest(turn: String): String {
+        val requests = publicRequests(turn)
+        val harmless = turn.split(CLAUSE).map(String::trim).filter { it.isNotEmpty() }.all { clause ->
+            publicRequests(clause).isNotEmpty() || (SpokenDigits.runs(clause).none { it.strong || it.digits.length >= 3 } &&
+                SpokenDigits.tokens(clause).none { it in POSSESSIVES || it in POINTERS })
+        }
+        return if (requests.isNotEmpty() && harmless) turn.trim() else requests
+    }
+
     private fun unlabelledSecret(text: String): String? {
         val runs = SpokenDigits.runs(text)
         val only = runs.singleOrNull()
@@ -177,6 +196,8 @@ class EgressGuard(private val vault: SecretVault) {
             "एटीएम", "बैंक", "यूपीआई", "खाता", "लॉकर", "कोड", "कार्ड",
         )
         private val POSSESSIVES = setOf("my", "mera", "meri", "mere", "our", "hamara", "मेरा", "मेरी", "मेरे", "हमारा")
+        /** Words that may point back at the secret. */
+        private val POINTERS = setOf("it", "its", "that", "thats", "this", "same", "ye", "yeh", "wo", "woh", "vo", "यह", "ये", "वह", "वो")
         private val TIME_WORDS = setOf("baje", "am", "pm", "oclock", "clock", "बजे")
         private val TRAVEL_WORDS = setOf("train", "flight", "bus", "metro", "ट्रेन", "फ्लाइट", "बस")
 

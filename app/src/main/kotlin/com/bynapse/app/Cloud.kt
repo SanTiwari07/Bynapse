@@ -83,6 +83,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
         val sound = PcmPlayer(onFirstSound, onSpeaking).also { player = it }
         val transcript = StringBuilder()
         var inputTokens: Int? = null
+        var thinkingTokens: Int? = null
         var turnSent = false
         val socket = http.newWebSocket(
             Request.Builder().url(LIVE_URL).header("x-goog-api-key", BuildConfig.GEMINI_API_KEY).build(),
@@ -95,17 +96,20 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
                 private fun handle(socket: WebSocket, message: JSONObject) {
                     if (message.has("setupComplete")) { turnSent = true; socket.send(GeminiLive.turn(request)) }
-                    message.optJSONObject("usageMetadata")?.optInt("promptTokenCount", 0)?.takeIf { it > 0 }?.let { inputTokens = it }
+                    message.optJSONObject("usageMetadata")?.let {
+                        inputTokens = it.optInt("promptTokenCount").takeIf { count -> count > 0 } ?: inputTokens
+                        thinkingTokens = it.optInt("thoughtsTokenCount").takeIf { count -> count > 0 } ?: thinkingTokens
+                    }
                     val content = message.optJSONObject("serverContent") ?: return
                     content.optJSONObject("outputTranscription")?.let { transcript.append(it.optString("text")) }
                     val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
                     for (i in 0 until (parts?.length() ?: 0)) {
                         parts!!.getJSONObject(i).optJSONObject("inlineData")?.let { sound.write(Base64.decode(it.getString("data"), Base64.DEFAULT)) }
                     }
-                    if (content.optBoolean("turnComplete")) {
+                    if (content.optBoolean("turnComplete") || sound.seconds > GeminiLive.MAX_SECONDS) {
                         if (sound.seconds == 0.0) error("no audio")
                         done.complete(CloudReply(
-                            transcript.toString().trim(), GeminiLive.costInr(request, inputTokens, sound.seconds), Rates.LIVE_MODEL, alreadySpoken = true))
+                            transcript.toString().trim(), GeminiLive.costInr(request, inputTokens, thinkingTokens, sound.seconds), Rates.LIVE_MODEL, alreadySpoken = true))
                     }
                 }
 

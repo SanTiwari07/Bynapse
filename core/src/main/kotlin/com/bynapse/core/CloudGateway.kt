@@ -123,13 +123,19 @@ object GeminiText {
 
 /** Message format for a Gemini Live WebSocket. Text goes in and speech comes out: the microphone is never streamed. */
 object GeminiLive {
-    /** Audio is 25 tokens a second, so this caps a reply at 12 seconds. */
-    private const val MAX_OUTPUT_TOKENS = 300
-    private const val TOKENS_PER_SECOND = 25.0
+    /** Thinking (300 to 500 tokens when measured) and speech (25 a second) share this limit. */
+    private const val MAX_OUTPUT_TOKENS = 800
+    private const val USUAL_THINKING_TOKENS = 500
+    private const val USUAL_SECONDS = 9.0
+
+    /** The app hangs up here, so a runaway reply cannot run up the bill. */
+    const val MAX_SECONDS = 14.0
+
+    private const val BRIEF = " Use at most 20 words."
 
     fun setup(voice: String): String = JSONObject().put("setup", JSONObject()
         .put("model", "models/${Rates.LIVE_MODEL}")
-        .put("systemInstruction", content(CLOUD_PERSONA))
+        .put("systemInstruction", content(CLOUD_PERSONA + BRIEF))
         .put("outputAudioTranscription", JSONObject())
         .put("generationConfig", JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
@@ -141,9 +147,9 @@ object GeminiLive {
         .put("turns", JSONArray().put(content(request.prompt).put("role", "user")))
         .put("turnComplete", true)).toString()
 
-    fun costInr(request: CloudRequest, inputTokens: Int?, spokenSeconds: Double) =
-        Rates.liveInr(inputTokens ?: (request.prompt.toByteArray().size + CLOUD_PERSONA.length), spokenSeconds)
+    fun costInr(request: CloudRequest, inputTokens: Int?, thinkingTokens: Int?, spokenSeconds: Double) = Rates.liveInr(
+        inputTokens ?: (request.prompt.toByteArray().size + CLOUD_PERSONA.length), thinkingTokens ?: USUAL_THINKING_TOKENS, spokenSeconds)
 
     fun worstCaseInr(allowed: Verdict.Allow, web: CloudResult.Answer?) =
-        Rates.liveInr(worstCaseTokens(allowed, web), MAX_OUTPUT_TOKENS / TOKENS_PER_SECOND)
+        Rates.liveInr(worstCaseTokens(allowed, web), USUAL_THINKING_TOKENS, USUAL_SECONDS)
 }
