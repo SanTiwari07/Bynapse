@@ -8,6 +8,8 @@ import java.time.ZoneId
 
 /** Something the user told us. Private facts are never given to any model, on the phone or off it. */
 data class Fact(val id: Int, val text: String, val savedAtMs: Long, val isPrivate: Boolean, val source: String = "Typed", val previous: String = "") {
+    // Older installations stored unstructured locations among ordinary notes.
+    internal val localOnly by lazy { isPrivate || Recall.sensitiveTopic(text) }
     fun date(zone: ZoneId): LocalDate = Instant.ofEpochMilli(savedAtMs).atZone(zone).toLocalDate()
 }
 
@@ -16,7 +18,7 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     private val facts = mutableListOf<Fact>()
 
     @Synchronized fun all(): List<Fact> = facts.toList()
-    fun publicFacts(): List<Fact> = all().filterNot { it.isPrivate }
+    fun publicFacts(): List<Fact> = all().filterNot { it.localOnly }
     fun privateFacts(): List<Fact> = all().filter { it.isPrivate }
     fun on(dates: ClosedRange<LocalDate>): List<Fact> = all().filter { it.date(zone) in dates }
     fun today(): LocalDate = Instant.ofEpochMilli(clockMs()).atZone(zone).toLocalDate()

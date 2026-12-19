@@ -8,6 +8,21 @@ import java.util.Locale
 internal class Recall(private val memory: Memory) {
     var last = emptyList<String>()
 
+    /** Also guard mixed requests and legacy notes written before the structured journal existed. */
+    fun localOnly(text: String, parsed: Boolean = false): Boolean {
+        val q = text.lowercase()
+        if (sensitiveTopic(q, parsed)) return true
+        if (!possessive.containsMatchIn(q) && !pointer.containsMatchIn(q)) return false
+        val events = memory.events()
+        if (pointer.containsMatchIn(q) && events.any { it.id in last && it.kind != "note" }) return true
+        val words = SpokenDigits.tokens(q).map(Personal::canonical).toSet()
+        return events.any { event ->
+            event.changes.any { change -> change.item.isNotBlank() &&
+                (change.item in words || q.contains(change.item, true)) } ||
+                event.labels.any { Personal.canonical(it) in words }
+        }
+    }
+
     fun answer(user: String, source: String, route: Route): Reply? {
         val q = user.trim().lowercase().replace('’', '\'').trimEnd('.', '!', '?', '।').replace(Regex("\\s+"), " ")
         val events = memory.events()
@@ -82,7 +97,7 @@ internal class Recall(private val memory: Memory) {
             }
             return reply(result.answer, ids)
         }
-        if (Personal.isPersonal(user) || localVisual.containsMatchIn(q))
+        if (localOnly(user, parsed = true))
             return reply("I don't know. Please tell me the item and where you kept it, or open Packing.")
         return null
     }
@@ -103,6 +118,12 @@ internal class Recall(private val memory: Memory) {
     }
 
     companion object {
+        fun sensitiveTopic(q: String, parsed: Boolean = false) = Personal.isPersonal(q) || localVisual.containsMatchIn(q.lowercase()) ||
+            visualQuery.containsMatchIn(q.lowercase()) || sighting.matches(q.lowercase()) ||
+            (!parsed && Personal.parse(q, emptyList())?.changes?.isNotEmpty() == true)
+
+        private val possessive = Regex("""(?:^| )(?:my|our|mera|meri|mere|मेरा|मेरी|मेरे) """)
+        private val pointer = Regex("""\b(?:that|it|those|these|them|this|there|the same)\b""")
         private val follow = Regex("how do you know(?: that)?|when did i (?:tell you|say) (?:that|this|it)|show (?:me )?(?:the |my )?(?:original memory|evidence)|tumhe kaise pata|maine kab bataya(?: tha)?|तुम्हें कैसे पता|मैंने कब बताया था")
         private val takePhoto = Regex("(?:please )?(?:remember this(?: photo)?|(?:take|capture|remember|save) (?:a |this )?(?:photo|picture)(?: and remember it)?|what (?:objects )?can you see|yeh? yaad rakho|इसे याद रखो|फोटो लो)")
         private val about = Regex("(?:show me |find )?(?:all )?(?:my )?memories about (.+)")

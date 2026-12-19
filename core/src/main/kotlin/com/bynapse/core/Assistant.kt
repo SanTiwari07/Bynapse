@@ -71,7 +71,7 @@ class Assistant(
         val reply = when (route) {
             Route.SAVE_PRIVATE -> savePrivate(user, language, source).let { saved ->
                 // "My PIN is 4829, find lunch nearby": keep the PIN here and still answer the rest.
-                if (verdict is Verdict.Allow && verdict.dropped) answerRest(verdict, language, saved, speak) else saved
+                if (verdict is Verdict.Allow && verdict.dropped && !recall.localOnly(verdict.text.value)) answerRest(verdict, language, saved, speak) else saved
             }
             Route.SHOW_PRIVATE -> showPrivate(user, language)
             Route.HISTORY -> history(user, language)

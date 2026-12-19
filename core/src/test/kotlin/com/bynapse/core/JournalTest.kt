@@ -57,6 +57,16 @@ class JournalTest {
         assertTrue(say("What was in my last video?").evidence.isEmpty())
     }
 
+    @Test fun legacyLocationsAndMixedQuestionsStayOffNetwork() {
+        memory.remember("My mobile is under the purple bench", false)
+        ask("I kept my wallet inside my backpack")
+        ask("Search for my wallet")
+        assertTrue(ask("Compare tea and coffee in detail").usedCloud)
+        ask("My PIN is 4829, compare my packing list in detail")
+        assertEquals(1, sent.size)
+        assertFalse(sent.any { "purple bench" in it || "wallet" in it || "packing list" in it || "4829" in it })
+    }
+
     @Test fun datedCorrectionsAndPrivateSummary() {
         val first = ask("I kept my phone under the table.").evidence.single()
         now += 86_400_000
