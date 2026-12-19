@@ -382,10 +382,11 @@ class EgressGuard(private val vault: SecretVault) {
     companion object {
         private const val PRIVATE_FOLLOW_UP_TURNS = 2
 
+        // Allow uneven spacing inside labels. Newlines elsewhere must still delimit values.
         private val PRIVATE_DIRECTIVE = Regex(
-            """(?<![\p{L}\p{M}\p{N}])(?:keep (?:it|this|that) (?:private|secret|confidential)|""" +
-                """(?:this is )?confidential|(?:do not|don['’]?t) share (?:this|it)|""" +
-                """kisi ko mat batana|किसी को मत बताना|इसे निजी रखो)(?![\p{L}\p{M}\p{N}])""")
+            """(?<![\p{L}\p{M}\p{N}])(?:keep\s+(?:it|this|that)\s+(?:private|secret|confidential)|""" +
+                """(?:this\s+is\s+)?confidential|(?:do\s+not|don['’]?t)\s+share\s+(?:this|it)|""" +
+                """kisi\s+ko\s+mat\s+batana|किसी\s+को\s+मत\s+बताना|इसे\s+निजी\s+रखो)(?![\p{L}\p{M}\p{N}])""")
         private val NOTE_ASSIGNMENT = Regex("""(?:\s(?:is|was|hai|है)\s+|[:=]\s*)[\p{L}\p{N}]|[\p{L}\p{M}\p{N}] (?:hai|है)$""")
         private val NOTE_VALUE = Regex("""(?:\s(?:is|was|hai|है)\s+|[:=]\s*)([^,;।\n]+)""")
         private val NOTE_FILLERS = setOf("a", "an", "the", "to", "of", "for", "was", "and", "i", "am",
@@ -433,7 +434,7 @@ class EgressGuard(private val vault: SecretVault) {
         }
 
         private val PASSWORD = Regex("""(?:pass[\s.-]?(?:words?|code|phrase|key)|pwd\b|secret\b|पास\s?(?:वर्ड|कोड)|सीक्रेट)(?:\s*(?:is\b|hai\b|है|was\b|=|:))?""")
-        private const val CODE_ALIAS = """(?:(?:private|security|verification|login|one[ -]time|suraksha)[ -]code|(?:सुरक्षा|गुप्त|प्राइवेट|वेरिफिकेशन|सिक्योरिटी|लॉगिन|सत्यापन) कोड)"""
+        private const val CODE_ALIAS = """(?:(?:private|security|verification|login|one(?:\s+|-)time|suraksha)(?:\s+|-)code|(?:सुरक्षा|गुप्त|प्राइवेट|वेरिफिकेशन|सिक्योरिटी|लॉगिन|सत्यापन)\s+कोड)"""
         private val CODE_LABEL = Regex(
             """(?<![\p{L}\p{M}\p{N}])(?:$CODE_ALIAS|(?:my|mera|atm|bank|upi)?(?:o[ .-]?t[ .-]?p|p[ .-]?i[ .-]?n)|ओ ?टी ?पी|पिन)""" +
                 """(?![\p{L}\p{M}\p{N}])(?: (?:number|कोड|नंबर))?(?:\s*(?:is\b|hai\b|है|was\b|=|:))?""")

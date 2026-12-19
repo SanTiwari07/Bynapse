@@ -15,6 +15,35 @@ class PrivateNoteTest {
     private val assistant = Assistant(memory, guard, gateway, { _, _, emit -> emit("UNKNOWN") }, { online })
     private fun say(text: String) = assistant.reply(text, "Voice", heard::add)
 
+    @Test fun irregularSpacingCannotTurnAPrivateRequestIntoAPublicLookup() {
+        for (cue in listOf("Keep  this private", "Do\tnot share this", "Don't share\nit",
+            "Kisi ko  mat batana", "किसी को\tमत बताना", "इसे  निजी रखो")) {
+            val query = "$cue, check the weather in Pune"
+            assertTrue(cue, EgressGuard.mentionsSecret(query))
+            assertFalse(cue, say(query).usedCloud)
+        }
+        assertTrue(requests.isEmpty())
+        assertNull(assistant.waitingQuestion)
+        assertTrue(memory.publicFacts().isEmpty())
+    }
+
+    @Test fun irregularLabelsKeepPrivateValuesAcrossTurnsAndPreserveTheSeparateLookup() {
+        say("Keep\tthis  private, my hometown is Madikeri\nFind cafes near Delhi")
+        assertEquals("Find cafes near Delhi", requests.first().payload)
+        val sent = requests.size
+        say("Orchid is my security  code")
+        repeat(3) { say("Thanks") }
+        assertFalse(say("Find cafes near Madikeri").usedCloud)
+        assertFalse(say("What is the price of Orchid?").usedCloud)
+        assertEquals(sent, requests.size)
+    }
+
+    @Test fun aLineBreakAfterAPasswordStillEndsItsValue() {
+        guard.inspect("My password is Tulip\nThanks")
+        repeat(3) { guard.inspect("Okay") }
+        assertTrue(guard.inspect("Find cafes near Tulip") is Verdict.Block)
+    }
+
     @Test fun aPrivateDirectiveCoversTheRequestItselfAndTheNextTurnWhenSpokenAlone() {
         say("Keep this private, check the weather in Pune")
         say("Keep this private")
