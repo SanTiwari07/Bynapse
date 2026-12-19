@@ -54,6 +54,7 @@ local.properties
 *.log
 
 # Captures
+/evals/results/
 *.mp4
 *.mov
 *.wav
