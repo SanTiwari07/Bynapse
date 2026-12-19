@@ -205,11 +205,18 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     fun readScene(look: Look, language: Language, onDone: (Line) -> Unit = {}) {
         val mine = latest.incrementAndGet()
         val waiting = Line("📷", null, null).also { lines += it }
+        val at = SystemClock.elapsedRealtime()
+        busy = true
         worker.execute {
             running = mine
-            val line = Line("📷", assistant.readScene(look, language) { if (!hushed) mouth.say(it) }, null)
-            replace(waiting, line)
-            onDone(line)
+            memory.clearActionResult()
+            askedAt = at
+            firstSoundAt = 0
+            mouth.onFirstSound = ::firstSound
+            val offset = gateway.log.size
+            val online = isOnline()
+            val reply = assistant.readScene(look, language, ::speak)
+            finish(waiting, reply, mine, "OCR", online, offset, onDone)
         }
     }
 
@@ -592,7 +599,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             "do a screen recording", "start screen recording", "what time is it", "current time",
             "today's date", "what have I stored", "what did I save", "record my voice", "play it back", "find items", "search items",
             "recording kar do", "photo kheecho", "packing list",
-            "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
+            "Juhu", "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
         val WITH_PERSON = Regex("""\bwith\s+([\p{L}\p{M}]+)""", RegexOption.IGNORE_CASE)
         val PROPER_NOUN = Regex("""\p{Lu}\p{L}{2,}""")
     }

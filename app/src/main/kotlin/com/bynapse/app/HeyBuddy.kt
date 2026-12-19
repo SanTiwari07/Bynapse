@@ -9,6 +9,9 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.ParcelFileDescriptor
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
@@ -26,7 +29,7 @@ import kotlin.math.abs
  * Offline "Hey Buddy" wake-word detector backed by sherpa-onnx Zipformer KWS.
  * Audio stays in memory only: nothing is written to disk, logged, or sent over the network.
  */
-class HeyBuddy(context: Context, private val onWake: () -> Unit) {
+class HeyBuddy(context: Context, private val streamCommand: Boolean = false, private val onWake: () -> Unit) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateLock = Any()
@@ -38,6 +41,11 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
     private var wantListening = false
     private var session: Session? = null
     private var generation = 0L
+
+    // The spotter decides a few hundred ms after the last syllable. A person who
+    // doesn't pause has already begun the command by then. Reuse this recorder
+    // and pass just that short tail and subsequent samples to the offline recognizer.
+    val commandInput: ParcelFileDescriptor? get() = synchronized(stateLock) { session?.input }
 
     val available: Boolean get() = spotter != null && !closed
 
@@ -145,6 +153,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
         newSession.thread = thread(start = true, isDaemon = true, name = "HeyBuddy-Mic") {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             var wakeDetected = false
+            val tail = if (streamCommand) ShortArray(COMMAND_LEAD_SAMPLES) else null
             val shortBuf = ShortArray(CHUNK_SAMPLES)
             val floatBuf = FloatArray(CHUNK_SAMPLES)
             val agc = SlowAgc()
@@ -162,6 +171,10 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                         if (read < 0) break
                         continue
                     }
+                    if (tail != null) {
+                        tail.copyInto(tail, 0, read)
+                        shortBuf.copyInto(tail, tail.size - read, 0, read)
+                    }
                     var peak = 0
                     for (i in 0 until read) {
                         val s = shortBuf[i].toInt()
@@ -176,6 +189,41 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                         processChunk(kws, stream, samples)
                     }
                     if (hit != null) {
+                        if (tail != null && !closed && newSession.active.get()) {
+                            val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
+                            if (pipe != null) {
+                                val valid = synchronized(stateLock) {
+                                    if (session !== newSession || closed || generation != gen) false
+                                    else {
+                                        wantListening = false
+                                        newSession.input = pipe[0]
+                                        true
+                                    }
+                                }
+                                if (!valid) {
+                                    pipe.forEach { it.close() }
+                                    return@thread
+                                }
+                                mainHandler.post {
+                                    if (synchronized(stateLock) { session === newSession && generation == gen && !closed }) onWake()
+                                }
+                                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                                    val bytes = ByteBuffer.allocate(tail.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                                    fun write(samples: ShortArray, count: Int) {
+                                        bytes.asShortBuffer().put(samples, 0, count)
+                                        output.write(bytes.array(), 0, count * 2)
+                                    }
+                                    write(tail, tail.size)
+                                    val deadline = SystemClock.elapsedRealtime() + 25_000L
+                                    while (newSession.active.get() && !closed && SystemClock.elapsedRealtime() < deadline) {
+                                        val count = record.read(shortBuf, 0, shortBuf.size, AudioRecord.READ_BLOCKING)
+                                        if (count <= 0 || !newSession.active.get()) break
+                                        write(shortBuf, count)
+                                    }
+                                }
+                                return@thread
+                            }
+                        }
                         wakeDetected = true
                         if (BuildConfig.DEBUG) android.util.Log.d("HeyBuddy", "woke: $hit")
                         break
@@ -194,7 +242,8 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
             } catch (_: Throwable) {
                 // Mic unavailable, revoked, or preempted: exit quietly without crashing.
             } finally {
-                // Release microphone before posting onWake so Ears can claim it immediately.
+                // The fallback recognizer owns the mic itself if Android could not create a pipe.
+                tail?.fill(0)
                 newSession.releaseRecord()
                 synchronized(nativeLock) {
                     runCatching { stream?.release() }
@@ -329,14 +378,17 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
         val active = AtomicBoolean(true)
         private val released = AtomicBoolean(false)
         @Volatile var thread: Thread? = null
+        @Volatile var input: ParcelFileDescriptor? = null
 
         fun stopRecord() {
             active.set(false)
+            runCatching { input?.close() }
             runCatching { record.stop() }
         }
 
         fun releaseRecord() {
             if (released.compareAndSet(false, true)) {
+                runCatching { input?.close() }
                 runCatching { record.stop() }
                 runCatching { record.release() }
             }
@@ -373,7 +425,8 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
         }
     }
 
-    private companion object {
+    internal companion object {
+        const val COMMAND_LEAD_SAMPLES = 10_400 // 650 ms of 16 kHz mono PCM, memory only
         const val ASSET_DIR = "kws"
         const val SAMPLE_RATE = 16_000
         const val CHUNK_SAMPLES = 1_600 // 100 ms chunks -> low CPU wakeups & fast response

@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // Android slows the model down when the screen is off.
         ears = Ears(this)
         eyes = Eyes(this)
-        heyBuddy = HeyBuddy(this) { wakes++ }
+        heyBuddy = HeyBuddy(this, streamCommand = true) { wakes++ }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askForMic.launch(Manifest.permission.RECORD_AUDIO)
         ears.checkLanguages(listOf("en-IN", "hi-IN")) { languages = it }
         setContent { Screen(buddy) }
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
         askForCamera.launch(Manifest.permission.CAMERA)
     }
 
-    private fun toggleMic(buddy: Buddy, tag: String) {
+    private fun toggleMic(buddy: Buddy, tag: String, command: android.os.ParcelFileDescriptor? = null) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             heard = "Allow microphone access or type your reply."
             return
@@ -152,17 +152,19 @@ class MainActivity : ComponentActivity() {
         buddy.hush()
         heard = ""
         listening = true
-        heyBuddy.stop()
+        if (command == null) heyBuddy.stop()
         var endedAt = 0L
-        ears.listen(tag, buddy.hints(), listener = object : Ears.Listener {
+        ears.listen(tag, buddy.hints(), command, listener = object : Ears.Listener {
             override fun onPartial(text: String) { heard = text }
             override fun onEndOfSpeech() { endedAt = SystemClock.elapsedRealtime() }
             override fun onText(text: String) {
+                heyBuddy.stop()
                 listening = false
                 heard = ""
                 ask(buddy, text, endedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(), "Voice")
             }
             override fun onError(message: String) {
+                heyBuddy.stop()
                 listening = false
                 heard = message
             }
@@ -207,7 +209,8 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { while (!heyBuddy.available) delay(200); wakeReady = true }
         LaunchedEffect(handsFree, onScreen, micAllowed, buddy.ready, listening, pending, speaking, looking, buddy.awaitingReviewVoice) {
             if (handsFree && onScreen && micAllowed && buddy.ready && !listening && !pending && !speaking &&
-                !looking && !buddy.awaitingReviewVoice) heyBuddy.start() else heyBuddy.stop()
+                !looking && !buddy.awaitingReviewVoice) heyBuddy.start()
+            else if (!listening || !onScreen || !micAllowed || !handsFree) heyBuddy.stop()
         }
         LaunchedEffect(onScreen, online, listening, pending, speaking, buddy.lines.size, looking, buddy.review) {
             if (onScreen && buddy.review == null && !looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
@@ -216,10 +219,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         LaunchedEffect(wakes) {
-            if (wakes == 0 || !onScreen || !handsFree || listening || looking || pending || speaking) return@LaunchedEffect
-            ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
-            delay(120) // Let the tone finish, so the recognizer does not hear it.
-            if (onScreen && handsFree && recording.request == null && recording.playing == null && !looking && !listening && !buddy.busy && !buddy.speaking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+            if (wakes == 0) return@LaunchedEffect
+            if (!onScreen || !handsFree || listening || looking || pending || speaking) {
+                heyBuddy.stop()
+                return@LaunchedEffect
+            }
+            val command = heyBuddy.commandInput
+            runCatching { ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80) }
+            if (command == null) delay(120)
+            if (onScreen && handsFree && recording.request == null && recording.playing == null &&
+                !looking && !listening && !buddy.busy && !buddy.speaking)
+                toggleMic(buddy, if (hindi) "hi-IN" else "en-IN", command)
+            else heyBuddy.stop()
         }
         LaunchedEffect(buddy.awaitingReviewVoice, onScreen, listening, looking, speaking, pending) {
             if (buddy.awaitingReviewVoice && onScreen && !listening && !looking && !speaking && !pending) {

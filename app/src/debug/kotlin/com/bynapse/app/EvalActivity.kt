@@ -25,6 +25,7 @@ class EvalActivity : ComponentActivity() {
     // Keep demo speech clips and results separate from the normal rehearsal fixtures.
     internal val fixtureDir by lazy {
         val folder = when {
+            intent.getBooleanExtra("ps1Demo", false) -> "ps1-demo"
             intent.getBooleanExtra("everydayDemo", false) -> "everyday-demo"
             intent.getBooleanExtra("commandDemo", false) -> "command-demo"
             else -> null
@@ -75,7 +76,7 @@ class EvalActivity : ComponentActivity() {
         require(turns.isNotEmpty() && turns.none(String::isBlank)) { "Invalid turns in $id" }
         val speech = if (case.optBoolean("speechFixture")) {
             require(case.optBoolean("offline") && !case.has("onlineTurns") && "!resume" !in turns)
-            SpeechReplay(this)
+            SpeechReplay(this, case.optBoolean("withWake"))
         } else null
         val steps = case.optJSONArray("steps")
         require(steps == null || steps.length() == turns.size)
@@ -130,6 +131,7 @@ class EvalActivity : ComponentActivity() {
                 failures += "connectivity on turn ${i + 1}: expected online=$expectedOnline, got $onlineAtStart"
             val before = buddy.cloudLog.size
             val done = CompletableFuture<Line?>()
+            val step = steps?.optJSONObject(i)
             val audio = speech?.decode(i + 1, buddy.hints())
             state.put("input", if (audio == null) "typed" else "speech_fixture")
             if (audio != null) {
@@ -150,6 +152,18 @@ class EvalActivity : ComponentActivity() {
             if (audio != null) {
                 if (audio.text.isBlank()) done.complete(null)
                 else runOnUiThread { buddy.ask(audio.text, audio.endedAt, "Voice") { done.complete(it) } }
+            } else if (turn == "!poster") {
+                require(step != null && step.has("poster"))
+                // Use real ML Kit and the camera's read-only path with a bundled test sign.
+                val bitmap = requireNotNull(BitmapFactory.decodeFile(File(fixtureDir, "poster.png").path))
+                val read = CompletableFuture<com.bynapse.core.Look>()
+                runOnUiThread { Eyes(this).read(bitmap) { read.complete(it) } }
+                val look = read.get(30, TimeUnit.SECONDS)
+                bitmap.recycle()
+                val words = (look as? com.bynapse.core.Look.Text)?.scene?.forPhoneOnly().orEmpty()
+                if (!words.contains(step.getString("poster"), ignoreCase = true))
+                    failures += "poster was not recognized on turn " + (i + 1)
+                runOnUiThread { buddy.readScene(look, Language.ENGLISH) { done.complete(it) } }
             } else if (turn == "!resume") {
                 require(i > 0) { "A retry needs a preceding question in $id" }
                 runOnUiThread {
@@ -202,8 +216,19 @@ class EvalActivity : ComponentActivity() {
             }
             if (reply.text.startsWith("Sorry, something went wrong")) failures += "turn error on turn " + (i + 1)
             if (line.firstSoundMs == null) failures += "no audio start on turn " + (i + 1)
-            val step = steps?.optJSONObject(i)
             if (step != null) {
+                if (step.has("identifyItems") && reply.identifyItems != step.getBoolean("identifyItems"))
+                    failures += "wrong item analysis flag on turn " + (i + 1)
+                if (step.has("playBack") && reply.playBack != step.getBoolean("playBack"))
+                    failures += "wrong playback flag on turn " + (i + 1)
+                if (step.has("queued") && (buddy.waitingQuestion != null) != step.getBoolean("queued"))
+                    failures += "wrong pending lookup on turn " + (i + 1)
+                if (step.has("all") && step.strings("all").any { !reply.text.contains(it, true) })
+                    failures += "missing reply detail on turn " + (i + 1)
+                if (step.has("none") && step.strings("none").any { reply.text.contains(it, true) })
+                    failures += "forbidden reply detail on turn " + (i + 1)
+                if (step.has("evidence") && (reply.evidence.isNotEmpty() != step.getBoolean("evidence")))
+                    failures += "wrong evidence on turn " + (i + 1)
                 if (step.has("cameraMode") && reply.capture != step.getString("cameraMode"))
                     failures += "wrong camera mode on turn " + (i + 1)
                 if (step.has("seconds") && (reply.capture !in setOf("video", "screen", "voice") || reply.seconds != step.getInt("seconds")))
@@ -214,7 +239,7 @@ class EvalActivity : ComponentActivity() {
                     failures += "missing packing capture request on turn " + (i + 1)
                 } else if (step.has("capture")) {
                     val kind = step.getString("capture")
-                    val result = fixture(kind)
+                    val result = fixture(kind, step.optString("photoFixture"))
                     buddy.setAnalysingCapture(true)
                     buddy.saveMedia(kind, System.currentTimeMillis(), result.id, result.labels, result.text, true, Language.of(turn))
                     val deadline = SystemClock.elapsedRealtime() + 25_000
@@ -248,6 +273,7 @@ class EvalActivity : ComponentActivity() {
                 .put("failures", JSONArray(failures.drop(previousFailures))))
             Thread.sleep(250)
         }
+        speech?.close()
         val turnFailureCount = failures.size
         val reply = buddy.lines.lastOrNull()?.reply ?: com.bynapse.core.Reply("", com.bynapse.core.Route.CHAT, false)
         val text = reply.text
@@ -315,9 +341,9 @@ class EvalActivity : ComponentActivity() {
     }
 
     // Use public fixtures instead of photographing a tester's surroundings.
-    private fun fixture(kind: String): VisualResult {
+    private fun fixture(kind: String, photo: String): VisualResult {
         val dir = requireNotNull(getExternalFilesDir(null))
-        if (kind == "photo") return rememberPhoto(this, requireNotNull(BitmapFactory.decodeFile(File(dir, "visual-b.jpg").path)))
+        if (kind == "photo") return rememberPhoto(this, requireNotNull(BitmapFactory.decodeFile(File(dir, if (photo == "laptop") "visual-a.jpg" else "visual-b.jpg").path)))
         return newRecording().use { recording ->
             ParcelFileDescriptor.AutoCloseOutputStream(recording.dup()).use { out ->
                 File(dir, "visual-packing.mp4").inputStream().use { it.copyTo(out) }

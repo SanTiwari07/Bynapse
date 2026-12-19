@@ -107,8 +107,8 @@ class Assistant(
             Route.LIVE_INFO, Route.COMPLEX -> cloud(user, language, route, verdict, speak)
             Route.RECALL, Route.CHAT ->
                 if (verdict.holdsSecret) savePrivate(user, language, source)
-                else Sums.answer(user, language, recentTurns().lastOrNull()?.buddy)?.takeIf { route == Route.CHAT }?.let { sum -> speak(sum); Reply(sum, route, false, note = "Worked out on the phone") }
-                    ?: onPhone(user, language, route, speak)
+                else Sums.answer(user, language, recentTurns().lastOrNull()?.buddy)?.takeIf { localRoute == Route.CHAT }?.let { sum -> speak(sum); Reply(sum, localRoute, false, note = "Worked out on the phone") }
+                    ?: onPhone(user, language, localRoute, speak)
         }
         if (reply.route !in SPOKEN_WHILE_STREAMING && !alreadySpoken) speak(reply.text)
         if (reply.route == Route.RECALL && reply.note != null) {
@@ -250,6 +250,15 @@ class Assistant(
         val timing = if (route == Route.RECALL) current.timeEvidence(user) else null
         val facts = if (route == Route.RECALL) current.facts.map { current[it.text] } else emptyList()
         val selected = timing ?: if (route == Route.RECALL) RecallVerifier.select(user, facts) else null
+        fun sourceIds(notes: List<String>) = current.facts.asReversed()
+            .filter { current[it.text] in notes }.map { it.event().id }
+        if (timing != null) {
+            RecallVerifier.scheduleAnswer(user, timing, guard)?.let { answer ->
+                if (interrupted()) return Reply("…", route, false, note = "Stopped")
+                speak(answer)
+                return Reply(answer, route, false, evidence = sourceIds(timing), verification = "verified")
+            }
+        }
         val retrievedEvents = memory.retrieveEvents(user, limit = 5)
         val retrievedQa = memory.retrieveQa(user, limit = 4, excludeRecent = 3)
             .filterNot { current.stale(it.user, it.buddy) }
@@ -290,13 +299,13 @@ class Assistant(
             val evidence = selected ?: retrievedEvents.map { if (it.media.isNotBlank()) it.visualSummary() else current[it.text] }
             val verdict = RecallVerifier.check(user, answer, evidence, guard)
             val fallback = if (selected != null && (verdict == "incomplete" || verdict == "no_evidence"))
-                RecallVerifier.extract(user, selected, guard) else null
+                (timing?.let { RecallVerifier.scheduleAnswer(user, it, guard, placeOnly = true) }
+                    ?: RecallVerifier.extract(user, selected, guard)) else null
             val reason = if (fallback == null) RecallVerifier.diagnostic(verdict) else null
             if (interrupted()) return Reply("…", route, false, note = "Stopped")
             val verified = fallback ?: if (reason == null) answer else say(language, Line.UNKNOWN)
             speak(verified)
-            val ids = if (reason == null && selected != null) current.facts.asReversed()
-                .filter { current[it.text] in selected }.map { it.event().id } else emptyList()
+            val ids = if (reason == null && selected != null) sourceIds(selected) else emptyList()
             return Reply(verified, route, false, note = reason, evidence = ids,
                 verification = if (fallback != null) "evidence_fallback" else verdict)
         }
@@ -464,9 +473,12 @@ class Assistant(
         /** A time for a train is not evidence for a flight, nor is a previous answer a saved fact. */
         fun timeEvidence(query: String): List<String>? {
             val asked = schedule(query) ?: return null
-            val matching = slots.filterKeys { asked.matches(it) }
-                .values.flatten().map { get(it) }
-            return matching.takeIf { it.isNotEmpty() || SpokenDigits.tokens(query).any { word -> word in TIME_QUESTIONS } }
+            val slotsForQuery = slots.filterKeys { asked.matches(it) }
+            val timeQuestion = SpokenDigits.tokens(query).any { it in TIME_QUESTIONS }
+            // Without a name, don't build an answer from one person's time and another's venue.
+            if (timeQuestion && slotsForQuery.size > 1) return emptyList()
+            val matching = slotsForQuery.values.flatten().map { get(it) }
+            return matching.takeIf { it.isNotEmpty() || timeQuestion }
         }
     }
 
@@ -493,7 +505,7 @@ class Assistant(
             recent.flatMap { listOf("User: ${current[it.user]}", "Buddy: ${it.buddy}") }
     }
 
-    private fun carriesNumber(text: String) = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
+    private fun carriesNumber(text: String) = SpokenDigits.runs(text).any { it.digits.length >= 3 && (it.strong || it.digits.length >= 4) }
 
     private fun say(language: Language, line: Line) = when (language) {
         Language.ENGLISH -> line.english
@@ -532,9 +544,9 @@ class Assistant(
             "This app takes photos and records video, the screen and voice when asked. Never say it cannot, and never say you did it yourself."
 
         private val SUBJECTS = setOf("meeting", "flight", "train", "appointment", "birthday", "dinner", "lunch", "party", "call", "class", "interview", "bus", "exam")
-        private val SAME = mapOf("मीटिंग" to "meeting", "फ्लाइट" to "flight", "ट्रेन" to "train", "बर्थडे" to "birthday", "क्लास" to "class", "डिनर" to "dinner")
+        private val SAME = mapOf("मीटिंग" to "meeting", "फ्लाइट" to "flight", "फ़्लाइट" to "flight", "उड़ान" to "flight", "जन्मदिन" to "birthday", "ट्रेन" to "train", "बर्थडे" to "birthday", "क्लास" to "class", "डिनर" to "dinner")
         private val PARTICIPANT = Regex("""(?:^| )with ([\p{L}\p{M}]+)|([\p{L}\p{M}]+) (?:ke saath|ke sath|के साथ|s meeting)(?: |$)""")
-        private val TIME_QUESTIONS = setOf("when", "time", "where", "kab", "baje", "kahan", "कब", "बजे", "समय", "कहाँ", "कहां")
+        private val TIME_QUESTIONS = setOf("when", "time", "where", "place", "location", "venue", "kab", "baje", "kahan", "kaha", "kidhar", "कब", "बजे", "समय", "कहाँ", "कहां", "किधर", "वक्त", "वक़्त")
         private val SHORT_CHANGE = Regex("""\b(?:make it|move it|it is|it's|instead)\b""", RegexOption.IGNORE_CASE)
 
         private val SPOKEN_WHILE_STREAMING = setOf(Route.RECALL, Route.CHAT, Route.LIVE_INFO, Route.COMPLEX)

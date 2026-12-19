@@ -128,6 +128,44 @@ object RecallVerifier {
         return "verified"
     }
 
+    // For a two-part schedule question, a plausible hour without the venue is not a complete
+    // answer. Restrict extraction to one current event and simple, bounded location fields.
+    private val asksTime = setOf("when", "time", "kab", "baje", "कब", "समय", "बजे", "वक्त", "वक़्त")
+    private val asksPlace = setOf("where", "location", "venue", "place", "kahan", "kaha", "kidhar", "कहां", "कहाँ", "किधर", "जगह")
+    private const val PLACE = """([\p{L}\p{M}]{2,32}(?: [\p{L}\p{M}]{2,32}){0,3})"""
+    private val englishPlace = Regex("""(?:^| )(?:in|at) $PLACE(?: at #)?$""", RegexOption.IGNORE_CASE)
+    private val indianPlace = Regex("""(?:^| )(?:meeting|मीटिंग|#) $PLACE (?:mein|me|में)(?: #)?(?: hai| है)?$""", RegexOption.IGNORE_CASE)
+    private val unclear = Regex("""(?:^| )(?:or|and|not|maybe|either|instead|cancelled|canceled|ya|aur|nahi|nahin|या|और|नहीं|रद्द)(?: |$)""", RegexOption.IGNORE_CASE)
+
+    internal fun scheduleAnswer(question: String, notes: List<String>, guard: EgressGuard, placeOnly: Boolean = false): String? {
+        val asked = SpokenDigits.tokens(question)
+        val wantsTime = asked.any { it in asksTime }
+        if (asked.none { it in asksPlace } || (placeOnly && wantsTime) || (!placeOnly && !wantsTime)) return null
+        if (notes.isEmpty() || notes.any { EgressGuard.mentionsSecret(it) || unclear.containsMatchIn(it.trimEnd('.', '।')) }) return null
+        val places = notes.mapNotNull { note ->
+            val clean = CLOCK.replace(note, "#").trimEnd(' ', '.', '।')
+            (englishPlace.find(clean) ?: indianPlace.find(clean))?.groupValues?.get(1)
+        }.distinctBy { it.lowercase() }
+        val place = places.singleOrNull()?.takeIf {
+            ActionPolicy.safeField(it) && SpokenDigits.tokens(it).none(commands::matches)
+        } ?: return null
+        val time = if (placeOnly) "" else {
+            val value = notes.flatMap { CLOCK.findAll(it).map { m -> m.value.trimEnd('.') } }
+                .distinctBy { it.lowercase() }.singleOrNull() ?: return null
+            val clock = CLOCK.matchEntire(value)?.groupValues?.get(1)?.replace('.', ':') ?: return null
+            val hour = SpokenDigits.runs(clock.substringBefore(':')).singleOrNull()?.digits?.toIntOrNull() ?: return null
+            val minutes = clock.substringAfter(':', "00").toIntOrNull() ?: return null
+            if (hour !in 1..12 || minutes !in 0..59) return null
+            value
+        }
+        val answer = when (Language.of(question)) {
+            Language.ENGLISH -> if (placeOnly) "In $place." else "At $time in $place."
+            Language.HINDI -> if (placeOnly) "$place में है।" else "$time, $place में है।"
+            Language.HINGLISH -> if (placeOnly) "$place mein hai." else "$time, $place mein hai."
+        }
+        return answer.takeIf { check(question, it, notes, guard) == "verified" }
+    }
+
     // Full-line grammars only. Never feed an arbitrary saved sentence back through speech.
     private val directName = Regex("""(?:my name is |mera naam |मेरा नाम )([\p{L}\p{M}]{2,30})(?: hai| है)?[.!।]?""", RegexOption.IGNORE_CASE)
     private val directHome = Regex("""(?:i live in |main |मैं )([\p{L}\p{M}]{2,30})(?: mein reht[ai] hoon| में रहत[ाी] हूँ)?[.!।]?""", RegexOption.IGNORE_CASE)

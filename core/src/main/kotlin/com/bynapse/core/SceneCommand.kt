@@ -52,11 +52,14 @@ internal object SceneCommand {
         return when {
             scanList.matches(q) -> "scan"
             readSign.matches(q) -> "sign"
-            photo.matches(q) || photoAlias.matches(q) || rememberScene.matches(q) ||
+            (photo.matches(q) && !isScreenPhoto(q)) || photoAlias.matches(q) || rememberScene.matches(q) ||
                 liveView.matches(q) || isItemSearch(q) -> "photo"
             else -> null
         }
     }
+
+    private val screenPhoto = Regex("""\b(?:photo|picture|snapshot|image) of (?:my|this|the) (?:phone )?screen\b""")
+    internal fun isScreenPhoto(q: String) = screenPhoto.containsMatchIn(q)
 
     fun wantsItems(text: String): Boolean =
         VisualPacking.requested(text) || itemSearch.containsMatchIn(VideoCommand.command(text))

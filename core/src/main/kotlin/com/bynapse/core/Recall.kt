@@ -36,7 +36,11 @@ internal class Recall(private val memory: Memory) {
         })
         if (follow.matches(q)) {
             val found = last.mapNotNull { id -> events.find { it.id == id } }
-            val first = found.firstOrNull() ?: return reply("I don't know. There's no supporting memory here.")
+            val first = found.firstOrNull() ?: return reply(when (Language.of(user)) {
+                Language.HINDI -> "मुझे नहीं पता। इसका कोई रिकॉर्ड नहीं मिला।"
+                Language.HINGLISH -> "Mujhe nahi pata. Iska koi record nahi mila."
+                else -> "I don't know. There's no supporting memory here."
+            })
             val time = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH)
                 .withZone(memory.zone).format(Instant.ofEpochMilli(first.at))
             val origin = when (first.source) {
@@ -45,7 +49,12 @@ internal class Recall(private val memory: Memory) {
                 "OCR" -> "You approved a scanned list"
                 else -> "I saved this ${first.kind}"
             }
-            return reply("$origin on $time. Here's the evidence.", found.map(Event::id), true)
+            val answer = when (Language.of(user)) {
+                Language.HINDI -> "मैंने इसे $time पर सेव किया था। ये रहा रिकॉर्ड।"
+                Language.HINGLISH -> "Maine ise $time par save kiya tha. Yeh raha record."
+                else -> "$origin on $time. Here's the evidence."
+            }
+            return reply(answer, found.map(Event::id), true)
         }
         VideoCommand.playbackKind(q)?.let { kind ->
             val clip = events.lastOrNull { it.isRecording && (kind == "latest" || it.kind == kind) }
@@ -65,6 +74,7 @@ internal class Recall(private val memory: Memory) {
                 return reply("Playing your ${clip.kind} recording.", listOf(clip.id)).copy(playBack = true)
             }
             CaptureIntent.Help -> return reply(Capability.help(Language.of(user)))
+            CaptureIntent.Clarify -> return reply(Capability.clarify(Language.of(user)))
             CaptureIntent.Declined -> return reply("Okay, I won’t record anything.")
             CaptureIntent.Screenshot -> return reply("I can’t save a still screenshot yet. Say “do a screen recording” and I’ll capture your screen.")
             else -> Unit
@@ -243,7 +253,7 @@ internal class Recall(private val memory: Memory) {
 
         private val possessive = Regex("""(?:^| )(?:my|our|mera|meri|mere|मेरा|मेरी|मेरे) """)
         private val pointer = Regex("""\b(?:that|it|those|these|them|this|there|the same)\b""")
-        private val follow = Regex("how do you know(?: that)?|when did i (?:tell you|say) (?:that|this|it)|show (?:me )?(?:the |my )?(?:original memory|evidence)|tumhe kaise pata|maine kab bataya(?: tha)?|तुम्हें कैसे पता|मैंने कब बताया था")
+        private val follow = Regex("how do you know(?: that| this)?|when did i (?:tell you|say) (?:that|this|it)|show (?:me )?(?:the |my )?(?:original memory|evidence|proof)|(?:tumhe|aapko) kaise pata(?: hai)?|maine kab bataya(?: tha)?|(?:तुम्हें|आपको) कैसे पता(?: है)?|मैंने कब बताया था")
         private val about = Regex("(?:show me |find )?(?:all )?(?:my )?memories about (.+)")
         private val changed = Regex("what (?:did i change|changed)(?: today| yesterday| this week)?")
         private val sighting = Regex("(?:have you seen|did you see|did you recognise|did you recognize) (.+?)(?: in (?:my |the )?(?:last )?(?:photo|video|picture|recording))?")

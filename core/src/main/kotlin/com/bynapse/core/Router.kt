@@ -50,8 +50,8 @@ object Router {
     private fun words(vararg lists: String) = lists.flatMap { it.split(' ') }.toSet()
 
     private val QUESTION = words(
-        "what whats when where who which why how kya kab kahan kaun kaunsa kyun kaise kitna kitne kitni batao bata",
-        "क्या कब कहां कहाँ कौन कौनसा क्यों कैसे कितना कितने कितनी बताओ बता",
+        "what whats when where who which why how kya kab kahan kidhar kaun kaunsa kyun kaise kitna kitne kitni batao bata",
+        "क्या कब कहां कहाँ किधर कौन कौनसा क्यों कैसे कितना कितने कितनी बताओ बता",
     )
     /** These only make a question when they come first: "Is it..." against "My meeting is...". */
     private val QUESTION_OPENERS = words("is are am was were do does did can could will would should")
@@ -61,13 +61,13 @@ object Router {
     private val SAVED = words("saved stored store save सेव स्टोर")
     private val KEEP = words("remember note yaad याद")
     private val KEEP_PHRASES = listOf("keep in mind", "bear in mind", "dont forget", "don t forget")
-    private val CORRECTION = words("actually instead moved shifted postponed rescheduled badal change changed बदल असल")
+    private val CORRECTION = words("actually instead moved shifted postponed rescheduled badal badli change changed बदल बदली असल")
     private val ABOUT_ME = words("allergic allergy live work like love hate prefer name birthday meeting appointment flight parked rehta rehti pasand एलर्जी रहता रहती पसंद नाम मीटिंग")
     private val MOOD = words("mood sad tired bored happy angry thak udaas bore मूड उदास थक बोर")
     private val LIVE = words(
         "weather mausam temperature rain baarish forecast news khabar headlines score match price prices rate petrol gold stock share traffic aqi",
-        "nearby restaurant restaurants cafe cafes search google latest status khojo dhundo dhoondo barish",
-        "मौसम तापमान बारिश खबर खबरें समाचार स्कोर मैच दाम भाव कीमत ट्रैफिक रेस्टोरेंट कैफे खोजो ढूंढो ढूँढो सर्च",
+        "nearby restaurant restaurants cafe cafes café cafés search google latest status khojo dhundo dhoondo barish",
+        "मौसम तापमान बारिश खबर खबरें समाचार स्कोर मैच दाम भाव कीमत ट्रैफिक रेस्टोरेंट कैफे कैफ़े खोजो ढूंढो ढूँढो सर्च",
     )
     /** "Why does rain slow traffic?" is not a weather report, unless it is about today. */
     private val EXPLAIN = words("why explain kyun kyon samjhao क्यों समझाओ समझाइए")
@@ -75,13 +75,13 @@ object Router {
     private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "paas mein", "आस पास", "के पास", "पास में")
     private val history = Regex("""(?:meri |मेरी )?(?:history|हिस्ट्री) (?:dikhao|दिखाओ)""")
     private val savedOverview = Regex(
-        """(?:(?:tell|show|remind) me )?(?:what(?: all)?|everything|all)(?: (?:did|do|have|has|is|s))? """ +
+        """(?:(?:tell|show|remind) me )?(?:what(?: all)?(?: things)?|everything|all)(?: (?:did|do|have|has|is|s))? """ +
             """(?:(?:i|you|we)(?: have| ve| had)? )?(?:been )?(?:stored?|saved?|remember(?:ed)?|kept|recorded|told you)""" +
-            """(?: (?:about me|for me|in (?:your |my )?memory|so far|till now|today|yesterday|this week|last week|recently))*|""" +
+            """(?: (?:about me|for me|in (?:your |my |the )?(?:memory|history|notes)|so far|till now|until now|today|yesterday|this week|last week|recently))*|""" +
             """(?:(?:have|did) i|i (?:have|ve)|have you|you have) (?:stored?|saved?)(?: today| so far)?|""" +
             """(?:what(?: is| s|s) in (?:your |my )?memory|what do you know about me|my (?:saved )?(?:memories|history|notes)|""" +
             """(?:show|read|list|open)(?: me)? (?:all )?(?:my |the )?(?:saved )?(?:notes|memories|history|items i saved))|""" +
-            """(?:maine|मैंने|tumne|तुमने) (?:kya|क्या)(?: kya| क्या)? (?:save|store|yaad|सेव|स्टोर|याद) (?:kiya|rakha|किया|रखा)(?: hai| है)?""",
+            """(?:maine|मैंने|tumne|तुमने|aapne|आपने) (?:kya|क्या)(?: kya| क्या)? (?:save|store|yaad|सेव|स्टोर|याद) (?:kiya|rakha|किया|रखा)(?: hai| है| tha| था)?""",
     )
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
@@ -97,16 +97,18 @@ object Router {
         val said = SpokenDigits.tokens(text)
         val padded = said.joinToString(" ", " ", " ")
         fun any(set: Set<String>) = said.any { it in set }
-        val asks = text.trim().endsWith("?") || any(QUESTION) || said.firstOrNull() in QUESTION_OPENERS
+        val command = SpokenCommand.body(text)
+        val body = SpokenDigits.tokens(command)
+        val asks = text.trim().endsWith("?") || any(QUESTION) || said.firstOrNull() in QUESTION_OPENERS ||
+            body.firstOrNull() in QUESTION_OPENERS
 
         if (EgressGuard.mentionsSecret(text)) {
-            val givesValue = SpokenDigits.runs(text).any { it.strong && it.digits.length >= 3 }
+            val givesValue = SpokenDigits.runs(text).any { it.digits.length >= 3 && (it.strong || it.digits.length >= 4) }
             val wantsIt = !EgressGuard.givesPassword(text) && (asks || (REVEAL.containsMatchIn(padded) && !any(GIVES) && !any(KEEP)))
             return if (wantsIt && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
         }
-        val command = SpokenCommand.body(text)
         return when {
-            history.matches(command) || savedOverview.matches(SpokenDigits.tokens(command).joinToString(" ")) -> Route.HISTORY
+            history.matches(command) || savedOverview.matches(body.joinToString(" ")) -> Route.HISTORY
             SceneCommand.capture(command) != null -> Route.READ_SCENE
             (command.startsWith("remember ") || command.startsWith("save that ") ||
                 command.startsWith("store that ")) && !any(QUESTION) -> Route.REMEMBER
@@ -115,7 +117,7 @@ object Router {
             asks && any(SAVED) && any(MINE) -> Route.HISTORY
             asks && ((any(TOLD) && any(MINE)) || TOLD_PHRASES.any { it in padded }) -> Route.RECALL
             (any(LIVE) && (!any(EXPLAIN) || any(NOW))) || LIVE_PHRASES.any { it in padded } || EgressGuard.postalQuery(text) -> Route.LIVE_INFO
-            asks && any(POSSESSIVE) -> Route.RECALL
+            (asks || command.startsWith("tell me ") || command.startsWith("remind me ")) && any(POSSESSIVE) -> Route.RECALL
             asks && any(MINE) && any(ABOUT_ME) -> Route.RECALL
             !asks && any(MINE) && !any(MOOD) && (any(POSSESSIVE) || any(ABOUT_ME)) -> Route.REMEMBER
             any(COMPLEX_WORDS) || COMPLEX_PHRASES.any { it in padded } || said.size > 30 -> Route.COMPLEX

@@ -15,12 +15,13 @@ internal object CaptureIntent {
     data class Play(val kind: String) : Result
     /** "Can I...", "why can't you...": answer from what the app can do, never from the model. */
     data object Help : Result
+    data object Clarify : Result
     data object Declined : Result
     data object Screenshot : Result
 
     // The text is reduced to lowercase words with one space between them and at both ends.
     private const val RECORDING = """(?:recordings?|record|recorded|recorder|according|cording|regarding|रिकॉर्डिंग|रिकार्डिंग|रिकॉर्ड|रिकार्ड)"""
-    private const val OWN = """(?:(?:of|my|the|this|your|our|phone|mobile|whole|entire|full|meri|mera|apni|मेरी|मेरा) )*"""
+    private const val OWN = """(?:(?:of|my|the|this|your|our|phone(?: s)?|mobile(?: s)?|whole|entire|full|meri|mera|apni|मेरी|मेरा) )*"""
     private const val SCREEN = """(?:(?:screen|screens|scream|skin|स्क्रीन) (?:(?:do|to|too|two|2|the|ki|ka|ko|की|का|को) )?(?:$RECORDING|video|capture|वीडियो)|screenrecording|screencast|(?:record|recording|capture|video of) $OWN(?:screen|display|स्क्रीन))"""
     private const val VOICE = """(?:(?:voice|voices|boys|wise|invoice|audio|sound|awaa?z|वॉइस|वॉयस|ऑडियो|आवाज़|आवाज) (?:(?:ki|ka|ko|की|का|को) )?(?:$RECORDING|note|memo|नोट)|(?:record|recording|capture) $OWN(?:voice|audio|sound|आवाज़|आवाज))"""
     private const val NOT_A_CLIP = """(?! (?:recordings|games?|calls?|calling|edit|editing|editor|player|gallery|album|frame|studio|maker|app|store|label|song|quality)(?: |$))"""
@@ -43,8 +44,6 @@ internal object CaptureIntent {
         /** The verb was clipped: "screen recording ...". */
         val bare = Regex("^ (?:$FILLER )*(?:$DET)*$noun(?= )(?! (?:was|were|looks?|sounds?|has|had|i|you|we|they) )")
         val hindi = Regex("^ (?:$FILLER )*(?:$DET|$MINE)*$noun (?:(?:ko|को|ki|की|ka|का|to|तो|ek|एक) )?$HINDI_DO(?= )")
-        /** The command follows other speech. Reports such as "he will do a photo" do not count. */
-        val inside = Regex("(?<! (?:i|you|we|they|he|she|it|to|will|would|should|can|could|must|might|did|does|do|not|never)) (?:do|2|start|begin|take|click|capture|make|record|shoot|snap)(?: $DET*| )(?:$MINE)?$noun(?= )")
         val ability = Regex(" (?:(?:$verb|opening|recording) (?:$DET|$MINE)*|(?=(?:record|recording) ))$noun(?: [^ ]+){0,4} $")
     }
     private val kinds = listOf(
@@ -55,7 +54,13 @@ internal object CaptureIntent {
     private val openCamera = Regex("""^ (?:$FILLER )*(?:$OPEN|start) (?:the |my |your |phone )*camera |^ (?:$FILLER )*(?:camera|कैमरा) (?:kholo|khol do|chalu karo|on karo|खोलो|खोल दो|चालू करो) """)
     private val recordScene = Regex("""^ (?:$FILLER )*(?:(?:do|start|begin|keep) )?(?:record|recording) (?:(?:this|that|it|now|here|everything|what i|what you|the (?:scene|room|table|desk|view)) .*)?$""")
     private val screenshot = Regex(""" (?:screenshots?|screen shots?|स्क्रीनशॉट) """)
-    private val play = Regex("""^ (?:$FILLER )*(?:play|replay|chalao|sunao|चलाओ|सुनाओ) (?:.* )?(?:(screen|voice|audio) )?(?:recordings?|voice note|voice memo|clip|it back|that back|this back) """)
+    private const val PLAY_TARGET = """(?:(?:voice|audio|screen|वॉइस|वॉयस|ऑडियो|स्क्रीन) )?(?:recording|voice note|voice memo|clip|रिकॉर्डिंग|रिकार्डिंग)"""
+    private const val PLAY_ARTICLE = """(?:(?:the|my|a|that|this|last|latest|previous|saved|meri|pichli|मेरी|पिछली) )*"""
+    private val play = Regex(
+        """^ (?:$FILLER )*(?:(?:play|replay|chalao|sunao|चलाओ|सुनाओ) (?:back )?(?:$PLAY_ARTICLE$PLAY_TARGET|it back|that back|this back)(?: back| again| you just made| for me| for everyone)?|""" +
+            """$PLAY_ARTICLE$PLAY_TARGET (?:ko |को )?(?:play karo|play kar do|sunao|suna do|chalao|chala do|प्ले करो|प्ले कर दो|सुनाओ|सुना दो|चलाओ|चला दो)) $""",
+    )
+    private val askPlayback = Regex(""" (?:play|played|replay|playing|chalao|sunao|चलाओ|सुनाओ|प्ले) """)
 
     private val memoryWords = Regex(""" (?:remember|remembered|remind|reminder|forget|forgot|yaad|याद) """)
     private val report = Regex("""^ (?:i said|i say|when|what|who|where|which|did|does|is|was|were|am|if|explain|teach|tell me|do (?:i|you|we|they)|have|has|he|she|they|अगर|क्या) """)
@@ -64,10 +69,12 @@ internal object CaptureIntent {
     private val past = Regex(""" (?:play|replay|show|delete|remove|erase|discard|share|send|edit|find|search|last|latest|previous|yesterday|saved|took|made|about|list|describe|say|says|said|told|heard) """)
     private val refuseBefore = Regex(""" (?:do not|dont|not|never|stop|cancel|avoid|without|end|मत|बंद|रोको|कैंसल) (?:[^ ]+ ){0,6}$| no $""")
     // A stray "not" in trailing background speech is not a cancellation.
-    private val refuseAfter = Regex(""" (?:do not|dont|not now|never mind|nevermind|stop|cancel|without|mat|nahi|nahin|band|roko|rok do|मत|नहीं|बंद|रोको|रोक|कैंसल|ना(?= .)) """)
-    private val playAfter = Regex(""" (?:play|replay|sunao|सुनाओ) (?:(?:it|that|this|the recording|back|again|for|me|also) )*""")
+    private val refuseAfter = Regex(""" (?:do not|dont|no|not now|never mind|nevermind|stop|cancel|wait|without|mat|nahi|nahin|band|roko|ruko|rok do|मत|नहीं|बंद|रोको|रुको|रोक|कैंसल|ना(?= .)) """)
+    private val playAfter = Regex(""" (?:(?:play|replay) (?:it|this|that|the recording|back)(?: back| again| for me| also| too)*|(?:sunao|suna do|chalao|chala do|play karo|सुनाओ|सुना दो|चलाओ|चला दो|प्ले करो)) """)
 
-    private val wake = Regex("""(?:^|[ ,.!?।]+)(?:hey|hay|hi|hello|ok|okay) (?:buddy|body|buddies|baddy|badi|budi|birdie|बडी)[ ,.!?।]+""")
+    // Restrict noisy wake-up prefixes. Quoted or reported speech ("the sign says
+    // Hey Buddy ...") must never become a direct request by dropping its prefix.
+    private val leadIn = Regex("""^ (?:$FILLER )*(?:it is working|this is buddy|it s working) """)
     private val misheardDo = Regex("""(?:^| )(?:2|two|to|too) (?=(?:(?:a|an|the) )?(?:\d+[ -]|screen|voice|audio|sound|photo|picture|video|recording))""")
     private val startsNegative = Regex("""^ (?:$FILLER )*(?:do not|not|never|stop|cancel|avoid|end) """)
 
@@ -78,15 +85,17 @@ internal object CaptureIntent {
         .replace("won't", "will not").replace("n't", " not").replace(Regex("""(?:^| )dont(?= )"""), " do not")
 
     fun parse(text: String): Result? {
-        var said = expand(VideoCommand.command(text))
-        // "Hey Buddy" is often repeated. Only what follows the last one is the request.
-        if (!report.containsMatchIn(words(said))) wake.findAll(said).lastOrNull()?.let { said = said.substring(it.range.last + 1) }
-        val q = words(VideoCommand.withoutDuration(said))
+        val said = expand(VideoCommand.command(text))
+        val q = words(VideoCommand.withoutDuration(said)).replaceFirst(leadIn, " ")
         if (memoryWords.containsMatchIn(q)) return null
         val reported = report.containsMatchIn(q)
         if (screenshot.containsMatchIn(q)) return Screenshot.takeUnless { reported || past.containsMatchIn(q) || startsNegative.containsMatchIn(q) }
-        play.find(q)?.let { hit ->
-            return Play(if (" screen " in hit.value) "screen" else if (" voice " in hit.value || " audio " in hit.value) "voice" else "latest")
+        play.find(q)?.takeUnless { " no " in q || refuseAfter.containsMatchIn(q) }?.let {
+            return Play(when {
+                " screen " in q || " स्क्रीन " in q -> "screen"
+                " voice " in q || " audio " in q || " वॉइस " in q || " वॉयस " in q || " ऑडियो " in q -> "voice"
+                else -> "latest"
+            })
         }
         if (startsNegative.containsMatchIn(q)) return Declined.takeIf {
             kinds.any { it.noun.containsMatchIn(q) } || Regex(" record(?:ing)? ").containsMatchIn(q) }
@@ -96,13 +105,14 @@ internal object CaptureIntent {
         if (asks || firstNoun != null && cannot.containsMatchIn(q.substring(0, firstNoun + 1))) {
             return Help.takeIf { kinds.any { it.ability.containsMatchIn(q) } }
         }
-        if (reported) return null
+        if (reported || firstNoun != null && past.containsMatchIn(q.substring(0, firstNoun + 1))) return null
+        if (SceneCommand.isScreenPhoto(q)) return Screenshot
 
         val (kind, hit) = kinds.firstNotNullOfOrNull { kind ->
             val short = q.trim().split(' ').size <= 4
             (kind.command.find(q) ?: kind.hindi.find(q)
-                ?: kind.bare.find(q)?.takeIf { short || kind.name == "screen" || kind.name == "voice" }
-                ?: kind.inside.find(q))?.let { kind.name to it }
+                ?: kind.bare.find(q)?.takeIf { short || kind.name == "screen" || kind.name == "voice" })
+                ?.let { kind.name to it }
         } ?: openCamera.find(q)?.let { "photo" to it } ?: recordScene.find(q)?.let { "video" to it } ?: return null
         // A later "do recording" fragment must never switch an unclear screen
         // request to the rear camera. Ask for the complete command instead.
@@ -111,16 +121,27 @@ internal object CaptureIntent {
         val after = " " + q.substring(hit.range.last + 1).trim() + " "
         if (past.containsMatchIn(before)) return null
         if (refuseBefore.containsMatchIn(before) || refuseAfter.containsMatchIn(after)) return Declined
+        if (VideoCommand.unsupportedCapture(said)) return Clarify
+        if (askPlayback.containsMatchIn(q) && !playAfter.containsMatchIn(after)) return Clarify
+        if (description.containsMatchIn(after)) return null
         // "No, record a video" may reject the last thing Buddy did. Only the screen recorder has
         // Android's own approval step, so ask for the other commands again.
-        if (kind != "screen" && q.startsWith(" no ")) return Help
+        if (q.startsWith(" no ") && !(kind == "screen" && q.startsWith(" no do "))) return Declined
         return Start(kind, VideoCommand.spokenLength(said.replace(misheardDo, " ").trim()),
             VisualPacking.requested(after), playAfter.containsMatchIn(after))
     }
+
+    private val description = Regex("""^ (?:is|are|does|did|can|will|needs?|fails?|failed|file|formats?|permissions?|settings?|size|app|software|quality|problems?|issues?|tutorial|tips?|kaise|कैसे) (?!not this going |it working )""")
 }
 
 /** What the app can do. Keeps the language model from denying it, or from claiming it did it. */
 internal object Capability {
+    fun clarify(language: Language): String = when (language) {
+        Language.ENGLISH -> "I can start one capture at a time, right now. Would you like a photo, a video, a screen recording or a voice recording?"
+        Language.HINDI -> "मैं अभी एक ही काम शुरू कर सकता हूँ। फोटो, वीडियो, स्क्रीन रिकॉर्डिंग या वॉइस रिकॉर्डिंग?"
+        Language.HINGLISH -> "Abhi ek hi kaam shuru kar sakta hoon. Photo, video, screen recording ya voice recording?"
+    }
+
     fun help(language: Language): String = when (language) {
         Language.ENGLISH -> "I can do that. Say “click a photo”, “record a 10 second video”, “do a screen recording” or “do a voice recording”."
         Language.HINDI -> "मैं यह कर सकता हूँ। बोलिए “फोटो खींचो”, “10 सेकंड का वीडियो बनाओ”, “स्क्रीन रिकॉर्डिंग करो” या “वॉइस रिकॉर्डिंग करो”।"

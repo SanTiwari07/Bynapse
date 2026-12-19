@@ -9,16 +9,17 @@ internal object PhoneClock {
     private const val WHEN = """(?:right now|now|today|currently|at the moment|here)"""
     private const val PART = """(?:time|date|day(?: of the week)?)"""
     private val english = Regex(
-        """(?:$WHEN )?$ASK(?:the )?(?:current |local |today s |todays |present )?""" +
-            """$PART(?: (?:and )?(?:the )?$PART)?(?: (?:is it|it is|is|are we on|is today))?(?: $WHEN)?(?: please)?""",
+        """(?:$WHEN )?$ASK(?:the )?(?:current |local |today s |todays |today |present )?""" +
+            """$PART(?: (?:and )?(?:the )?(?:current )?$PART)?(?: (?:is it|it is|is|are we on|is today|it is now))?(?: $WHEN)?(?: please)?""",
     )
+    private const val TELL = """(?:batao|bata do|bataiye|बताओ|बता दो|बताइए|बताइये)"""
     private val time = Regex(
-        """(?:(?:abhi|अभी|is waqt|इस वक्त) )?(?:(?:kya|kitna|क्या|कितना) )?(?:time|samay|टाइम|समय|waqt|वक्त)(?: (?:kya|kitna|क्या|कितना))?(?: (?:hua|ho raha|हुआ|हो रहा))?(?: (?:hai|है|batao|बताओ))?|""" +
-            """(?:abhi |अभी )?(?:kitne|कितने) (?:baje|baj rahe|बजे|बज रहे)(?: (?:hai|hain|है|हैं))?""",
+        """(?:(?:abhi|अभी|is waqt|इस वक्त)(?: ka| का)? )?(?:(?:kya|kitna|क्या|कितना) )?(?:time|samay|टाइम|समय|waqt|वक्त)(?: (?:kya|kitna|क्या|कितना))?(?: (?:hua|ho raha|हुआ|हो रहा))?(?: (?:hai|है|$TELL))?|""" +
+            """(?:abhi |अभी )?(?:kitne|कितने) (?:baje|baj rahe|baj gaye|बजे|बज रहे|बज गए)(?: (?:hai|hain|है|हैं))?""",
     )
     private val date = Regex(
         """(?:(?:aaj|आज)(?: ki| ka| की| का)? )?(?:(?:kya|kaunsa|kaun sa|konsi|क्या|कौन सा|कौन सी) )?""" +
-            """(?:date|tarikh|tareekh|din|डेट|तारीख|तारीख़|दिन)(?: (?:kya|kaunsa|kaun sa|क्या|कौन सा))?(?: (?:hai|है|batao|बताओ))?""",
+            """(?:date|tarikh|tareekh|tarik|din|डेट|तारीख|तारीख़|दिन)(?: (?:kya|kaunsa|kaun sa|kaunsi|kaun si|क्या|कौन सा|कौन सी))?(?: (?:hai|है|$TELL))?""",
     )
     private val clockFormat = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val dayFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH)

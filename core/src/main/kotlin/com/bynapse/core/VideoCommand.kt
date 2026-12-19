@@ -6,21 +6,35 @@ object VideoCommand {
     const val MAX = 30
 
     private val spaces = Regex("""[,\s]+""")
-    private val negative = Regex("""(?:^| )(?:don'?t|do not|no|not|never|stop|cancel|avoid|without|mat|nahi|nahin|band|rok|roko|ना|नहीं|मत|बंद|रोक|रोको|कैंसल)(?=[ .!?।]|$)""")
+    private val negative = Regex("""(?:^| )(?:don'?t|do not|no|not|never|stop|cancel|avoid|without|wait|never ?mind|mat|nahi|nahin|band|rok|roko|ruko|ना|नहीं|मत|बंद|रोक|रोको|रुको|कैंसल)(?=[ .!?।]|$)""")
     private val indirect = Regex("""^(?:how (?:to|do|can|should)|did|why|when|should i|what happens|can i|could i|explain|tell me how|teach me|i said|if|अगर) """)
+    // A device noun can be part of a question or describe a recording that already exists.
+    private val otherSubject = Regex("""\b(?:video|recording|photo|picture|camera|screen recorder) (?:game|call|app|editor|quality|settings?|software|tutorial|tips?|permissions?|history|details|file|size|format|failed|problem|issue|does|is|was|has|had|kaise|कैसे)\b""")
+    private val delayed = Regex("""\b(?:later|tomorrow|next week|बाद में|कल|baad mein|kal)\b|\b(?:in|after) [\p{L}\p{M}\d-]+[ -]?(?:seconds?|secs?|minutes?|hours?|s)\b""")
+    private val differentModes = Regex(
+        """\b(?:screen(?: recording)? (?:and|with|or) (?:my )?(?:voice|audio|mic|microphone)|(?:voice|audio)(?: recording)? (?:and|with|or) (?:my )?screen)\b|""" +
+            """\b(?:photo|picture|video|recording|screen|voice)\b.* (?:and|or) (?:then )?(?:(?:take|click|record|do|make|capture|start) )?(?:(?:a|an|my) )?(?:photo|picture|video|(?:screen|voice|audio) recording)\b""",
+    )
+
+    /** Buddy has one recorder and no scheduled shutter. Never execute only half the request. */
+    internal fun unsupportedCapture(q: String) = delayed.containsMatchIn(q) || differentModes.containsMatchIn(q)
 
     internal fun command(text: String) = SpokenCommand.body(text).replace(spaces, " ")
 
     fun permitsCapture(text: String): Boolean {
         val q = command(text)
-        return !negative.containsMatchIn(q) && !indirect.containsMatchIn(q)
+        return !negative.containsMatchIn(q) && !indirect.containsMatchIn(q) && !otherSubject.containsMatchIn(q) &&
+            !unsupportedCapture(q)
     }
 
     // Replace one exact duration by a marker before matching the command. Never turn a
     // malformed, fractional, negative or unsupported duration into a default-length clip.
-    private val duration = Regex("""(?:^| )((?:twenty[ -])?[\p{L}\p{M}\d]+)(?:[ -]?(?:seconds?|secs?|सेकंड|सेकेंड)|(?<=\d) ?s)(?=[ .!?।]|$)""")
+    private val duration = Regex("""(?:^| )((?:twenty[ -])?[\p{L}\p{M}\d]+)(?:[ -]?(?:seconds?|secs?|सेकंड|सेकेंड|सेकण्ड|सेकन्ड|सेकेंड्स|सेकंड्स)|(?<=\d) ?s)(?=[ .!?।]|$)""")
     private val badTime = Regex("""(?:^| )(?:\S*[-−+.,:]\d+|\d+[- ]?(?:minutes?|hours?|mins?|m|मिनट)|minutes?|hours?|mins?|मिनट|घंटे|seconds?|secs?|सेकंड|सेकेंड)(?=[ .!?।]|$)""")
     private val conflictingTime = Regex("""(?:^| )(?:or|to|minus|negative|point|या|से|से लेकर|se|ya|and|और) @|@ (?:or|to|या|से|se|ya) |(?:^| )\d+ @|(?:^| )for(?: \d+)?$""")
+    // Only a single, completely parsed number is a usable duration. For instance, the
+    // trailing "five seconds" in "thirty five seconds" is not a 5-second request.
+    private val unsupportedTime = Regex("""(?:^| )(?:half|quarter|milliseconds?|घंटा|मिनिट|ghante?|secondon|minus|negative|point|decimal|डेढ़|साढ़े|माइनस|दशमलव|[-−+]|(?:for|of) (?:one|two|ek|do|एक|दो))(?: |$)""")
     private const val MOVIE = """(?:video(?: recording)?|clip|(?:camera )?recording)"""
     private const val ACTION = """(?:record|shoot|take|make|capture|start|begin)"""
     private const val ARTICLE = """(?:a |the |this |one |ek )?(?:short )?"""
@@ -42,7 +56,7 @@ object VideoCommand {
     // Require a complete, timed request for this spelling.
     private val misheardDo = Regex("""to a (?:@ $MOVIE|$MOVIE $LENGTH)""")
     private const val DEVICE = """(?:screen|voice|audio)"""
-    private const val DEVICE_ACTION = """(?:(?:do|to|$ACTION) )?(?:an |$ARTICLE)(?:@ )?$DEVICE recording|(?:start )?record(?:ing)? (?:my |the |this )?$DEVICE"""
+    private const val DEVICE_ACTION = """(?:(?:do|to|$ACTION) )?(?:an |$ARTICLE)(?:@ )?$DEVICE recording|(?:start )?record(?:ing)? (?:my |the |this )?(?:(?:phone|mobile)(?:'s)? )?$DEVICE"""
     private val devicePrefix = Regex("""^(?:$DEVICE_ACTION)(?: |$)""")
     private val deviceRequest = Regex("""(?:$DEVICE_ACTION)(?: $LENGTH)?(?: now)?""")
     // Strip only a complete object-search clause. Leave any other words or extra
@@ -52,11 +66,12 @@ object VideoCommand {
     private val playAfter = Regex(""" and (?:then )?(?:play (?:it|that|the recording) back|play it|replay it)(?: for me| also)?$""")
     private val playback = Regex("""(?:play(?: back)?|replay)(?: (?:it|that|this)| (?:my |the |that |this )?(?:last |latest )?(?:($DEVICE) )?(?:recording|voice note|clip))(?: back| again)?(?: for me)?""")
     internal fun playbackKind(q: String): String? {
-        val match = playback.matchEntire(command(q)) ?: return null
+        val body = command(q)
+        val match = playback.matchEntire(body) ?: return null
         return when (match.groupValues[1]) {
             "screen" -> "screen"
             "audio", "voice" -> "voice"
-            else -> if ("voice note" in q) "voice" else "latest"
+            else -> if ("voice note" in body) "voice" else "latest"
         }
     }
 
@@ -111,11 +126,13 @@ object VideoCommand {
     }
 
     private fun length(q: String, marked: String, times: List<MatchResult>): Int {
-        if (times.size > 1 || badTime.containsMatchIn(marked) || conflictingTime.containsMatchIn(marked) ||
+        if (times.size > 1 || marked.any(Char::isDigit) || badTime.containsMatchIn(marked) ||
+            conflictingTime.containsMatchIn(marked) || unsupportedTime.containsMatchIn(marked) ||
             unclearTime.containsMatchIn(q) || "@" in q) return 0
+        if (SpokenDigits.runs(marked).any(SpokenDigits.Run::strong)) return 0
         val number = times.firstOrNull()?.groupValues?.get(1)
             ?: return DEFAULT
-        if (number in setOf("for", "to", "too", "won", "tree", "ate")) return 0
+        if (number in setOf("for", "to", "too", "won", "tree", "ate", "no", "oh", "o")) return 0
         val value = hindiNumbers[number] ?: SpokenDigits.runs(number).singleOrNull()?.digits?.toIntOrNull()
         return value?.takeIf { it in 1..MAX } ?: 0
     }
@@ -127,7 +144,7 @@ object VideoCommand {
     internal fun spokenLength(q: String): Int {
         val times = duration.findAll(q).take(2).toList()
         val marked = duration.replace(q, " @ ").trim().replace(spaces, " ")
-        return if (marked.any(Char::isDigit)) 0 else length(q, marked, times)
+        return length(q, marked, times)
     }
 
     private const val MEDIA = """(?:video|photo|pic|image|picture|recording|clip|वीडियो|फोटो|फ़ोटो|तस्वीर|रिकॉर्डिंग)"""

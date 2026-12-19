@@ -2,6 +2,7 @@ package com.bynapse.app
 
 import android.content.Context
 import android.content.Intent
+import android.icu.text.Transliterator
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -222,14 +223,22 @@ class Mouth(context: Context, private val onSpeaking: (Boolean) -> Unit) {
     fun offlineVoices(): Map<String, List<String>> =
         if (!ready) emptyMap() else voices.filter { it.locale.country == "IN" }.groupBy({ it.locale.toLanguageTag() }, { it.name })
 
+    private val latin by lazy { Transliterator.getInstance("Devanagari-Latin; Latin-ASCII") }
+
     /** [aside] is for "Let me check": it does not count as the first word of the reply. */
     fun say(sentence: String, aside: Boolean = false) {
         if (!ready || sentence.isBlank()) return
         val hindi = sentence.any { it in 'ऀ'..'ॿ' }
-        engine.voice = voiceFor(if (hindi) "hi-IN" else "en-IN") ?: return
+        // Keep Hindi text intact when only an offline English voice is available.
+        val native = if (hindi) voiceFor("hi-IN") ?: voices.firstOrNull { it.locale.language == "hi" } else null
+        val voice = native ?: voiceFor("en-IN") ?: voices.firstOrNull { it.locale.language == "en" } ?: return
+        val spoken = if (hindi && native == null) runCatching {
+            latin.transliterate(sentence)
+        }.getOrDefault(sentence) else sentence
+        if (engine.setVoice(voice) != TextToSpeech.SUCCESS) return
         val id = synchronized(queued) { "${if (aside) "aside" else "s"}${count++}".also { queued += it } }
         onSpeaking(true)
-        if (engine.speak(sentence, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finished(id)
+        if (engine.speak(spoken, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finished(id)
     }
 
     fun hush() {

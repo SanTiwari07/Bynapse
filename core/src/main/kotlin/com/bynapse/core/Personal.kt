@@ -124,7 +124,7 @@ object Personal {
     private val hindiVerb = Regex("(?:(?:nahi|nahin|नहीं) )?(?:(?:rakh|रख) )?(?:rakha|rakhi|rakhe|diya|di|diye|रखा|रखी|रखे|दिया|दी|दिए)?(?: ?(?:hai|hain|tha|thi|the|है|हैं|था|थी|थे))?")
     private val notItem = Regex("^(?:what|when|why|where|which|who|how|did|have|can|could|should|would|is|are|will|do|kya|क्या|i|we|you|it|they|there|no|not|never|don'?t|mat|मत|nahi|nahin|नहीं|if|अगर)(?: |$)")
     private val unspecific = setOf("them", "this", "these", "those", "everything", "all", "items", "all items", "sab", "sabhi", "inhe", "inko", "सभी", "सब", "इन्हें", "इनको")
-    private val abstract = Regex("(?:^| )(?:meeting|appointment|birthday|flight|train|interview|weather|match|class|name|allergy|allergies|मीटिंग|मौसम)(?: |$)")
+    private val abstract = Regex("(?:^| )(?:meeting|appointment|birthday|flight|train|interview|weather|match|class|name|allergy|allergies|मीटिंग|मौसम|फ्लाइट|फ़्लाइट|उड़ान|जन्मदिन|ट्रेन|इंटरव्यू)(?: |$)")
 
     private val cue = Regex("""(?:^| )(?:pack|packed|packing|unpack|unpacked|पैक|पैकिंग|rakha|rakhi|rakhe|रखा|रखी|रखे|nikaal|nikal|निकाल|i (?:have |just )?(?:put|kept|left|placed|moved|gave|lent|handed|lost|misplaced|hid|removed)|where (?:is|are|was|were) my|who has my|where did i (?:keep|put|leave)|where's my)(?: |$)""")
     private val personalItem = Regex("""(?:^| )(?:my|mera|meri|mere|apni|apna|apne|मेरा|मेरी|मेरे|अपना|अपनी|अपने) (.+)""")
