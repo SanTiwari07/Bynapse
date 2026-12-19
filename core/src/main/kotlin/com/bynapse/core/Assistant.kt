@@ -18,6 +18,9 @@ data class Reply(
     /** Shown on the screen, never spoken. */
     val onScreenOnly: String? = null,
     val note: String? = null,
+    val evidence: List<String> = emptyList(),
+    val expanded: Boolean = false,
+    val capture: String? = null,
 )
 
 /** One conversation. Every turn goes through [reply], online or offline, so context is never split in two. */
@@ -32,6 +35,14 @@ class Assistant(
     /** Says something while the user waits. It is not part of the answer. */
     private val aside: (String) -> Unit = {},
 ) {
+    private val recall = Recall(memory)
+    @Synchronized fun focus(event: Event) { recall.last = listOf(event.id) }
+    @Synchronized fun invalidateEvidence() {
+        recall.last = emptyList()
+        turns.clear()
+        waiting = null
+    }
+
     private val turns = ArrayDeque<Turn>()
     private var alreadySpoken = false
 
@@ -43,14 +54,21 @@ class Assistant(
 
     /** [speak] receives each sentence as soon as it is ready. It is not called for audio the cloud voice already played. */
     @Synchronized
-    fun reply(user: String, speak: (String) -> Unit): Reply {
+    fun reply(user: String, source: String = "Typed", speak: (String) -> Unit): Reply {
         val language = Language.of(user)
         val route = Router.route(user)
         // Seen by the guard on every turn, so it knows when a secret was mentioned recently.
         val verdict = guard.inspect(user, context())
         alreadySpoken = false
+        if (!verdict.holdsSecret) {
+            recall.answer(user, source, route)?.let {
+                recall.last = it.evidence
+                speak(it.text)
+                return it
+            }
+        }
         val reply = when (route) {
-            Route.SAVE_PRIVATE -> savePrivate(user, language).let { saved ->
+            Route.SAVE_PRIVATE -> savePrivate(user, language, source).let { saved ->
                 // "My PIN is 4829, find lunch nearby": keep the PIN here and still answer the rest.
                 if (verdict is Verdict.Allow && verdict.dropped) answerRest(verdict, language, saved, speak) else saved
             }
@@ -59,21 +77,34 @@ class Assistant(
             Route.READ_SCENE -> Reply(say(language, Line.LOOKING), route, false)
             Route.REMEMBER -> {
                 // The turn after "remember my PIN" is usually the PIN itself.
-                if (verdict.holdsSecret) savePrivate(user, language)
-                else Reply(say(language, Line.SAVED), route, false).also { memory.remember(user, isPrivate = false) }
+                if (verdict.holdsSecret) savePrivate(user, language, source)
+                else Reply(say(language, Line.SAVED), route, false).also { memory.remember(user, false, source) }
             }
             Route.LIVE_INFO, Route.COMPLEX -> cloud(user, language, route, verdict, speak)
             Route.RECALL, Route.CHAT ->
-                if (verdict.holdsSecret) savePrivate(user, language)
+                if (verdict.holdsSecret) savePrivate(user, language, source)
                 else onPhone(user, language, route, speak)
         }
         if (reply.route !in SPOKEN_WHILE_STREAMING && !alreadySpoken) speak(reply.text)
         // Private turns are left out of the history that later turns, and the cloud, can see.
-        if (reply.route != Route.SHOW_PRIVATE && !verdict.holdsSecret) {
+        if (reply.route !in setOf(Route.SHOW_PRIVATE, Route.HISTORY, Route.READ_SCENE) && !verdict.holdsSecret) {
             turns += Turn(user, reply.text)
             while (turns.size > 6) turns.removeFirst()
         }
-        return reply
+        recall.last = when (reply.route) {
+            Route.SAVE_PRIVATE, Route.REMEMBER -> listOfNotNull(memory.all().lastOrNull()?.event()?.id)
+            Route.SHOW_PRIVATE -> memory.privateFacts().filter { reply.onScreenOnly?.contains(it.text) == true }.map { it.event().id }
+            Route.HISTORY -> (SpokenDate.past(user, memory.today())?.let(memory::on) ?: memory.all())
+                .asReversed().map { it.event().id }
+            Route.RECALL -> if (reply.note != null) emptyList() else {
+                val terms = SpokenDigits.tokens(user + " " + reply.text).filter { it.length > 3 }.toSet()
+                memory.publicFacts().takeLast(20).asReversed().filter { fact ->
+                    SpokenDigits.tokens(fact.text).any { it in terms }
+                }.map { it.event().id }
+            }
+            else -> emptyList()
+        }
+        return reply.copy(evidence = recall.last)
     }
 
     /**
@@ -104,8 +135,8 @@ class Assistant(
         return answer.copy(text = "${saved.text} ${answer.text}", note = "Private part stayed on this phone")
     }
 
-    private fun savePrivate(user: String, language: Language): Reply {
-        memory.remember(user, isPrivate = true)
+    private fun savePrivate(user: String, language: Language, source: String): Reply {
+        memory.remember(user, true, source)
         return Reply(say(language, Line.SAVED_PRIVATE), Route.SAVE_PRIVATE, false, note = "Private: stays on this phone")
     }
 

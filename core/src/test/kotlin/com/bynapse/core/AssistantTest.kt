@@ -51,6 +51,19 @@ class AssistantTest {
         assertTrue(sent.isNotEmpty() && sent.none { "4829" in it || "PIN" in it })
     }
 
+    @Test fun packingPlacesAndPicturesNeverReachTheCloud() {
+        say("I kept my passport in the blue drawer")
+        say("I packed my charger")
+        memory.record("Camera", "photo", "photo", labels = listOf("laptop"), ocr = "Locker B12", media = "a.enc")
+        say("Where is my passport?")
+        say("What did I save today?")
+        assertTrue(memory.events().size >= 3)
+        say("What is the weather in Pune")
+        say("Compare a metro and a bike")
+        assertTrue(sent.size >= 3)
+        for (word in listOf("passport", "drawer", "charger", "laptop", "B12")) assertTrue(word, sent.none { word in it })
+    }
+
     @Test fun aCorrectedTimeCannotBeReadBack() {
         say("My meeting with Priya is at 4 PM in Indiranagar")
         say("Actually meeting 5 baje kar di")

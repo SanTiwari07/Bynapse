@@ -16,6 +16,10 @@ import com.bynapse.core.CloudLogEntry
 import com.bynapse.core.CostMeter
 import com.bynapse.core.EgressGuard
 import com.bynapse.core.Fact
+import com.bynapse.core.Event
+import com.bynapse.core.Change
+import com.bynapse.core.Personal
+import com.bynapse.core.visualSummary
 import com.bynapse.core.Language
 import com.bynapse.core.Look
 import com.bynapse.core.Memory
@@ -46,6 +50,9 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     var facts by mutableStateOf(emptyList<Fact>())
         private set
 
+    var events by mutableStateOf(emptyList<Event>())
+        private set
+    private var canWrite = true
     private val worker = Executors.newSingleThreadExecutor()
     private val file = MemoryFile(context, memoryName)
     private val memory = Memory()
@@ -88,15 +95,15 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         startChat()
         worker.execute {
             runCatching { file.read()?.let(memory::load) }
-                .onFailure { status = "Saved memory could not be opened" }
+                .onFailure { canWrite = false; status = "Saved memory could not be opened" }
             guard.restore(memory.privateFacts())
-            facts = memory.all()
+            refresh()
             runCatching {
                 check(LocalModel.modelFile(context).exists()) { "Model file missing. Run scripts/install-model.sh" }
                 model.load()
                 model.conversation(Assistant.PERSONA).use { runBlocking { it.stream("Hi").collect { } } } // warm up
                 assistant.prepareForNextTurn()
-            }.onSuccess { ready = true; status = "Ready" }.onFailure { status = it.message ?: "The on-phone model did not load" }
+            }.onSuccess { ready = true; if (canWrite) status = "Ready" }.onFailure { status = it.message ?: "The on-phone model did not load" }
         }
     }
 
@@ -123,7 +130,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     /** [askedAtMs] is when the user stopped talking, from SystemClock.elapsedRealtime. */
-    fun ask(text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), onDone: (Line) -> Unit = {}) {
+    fun ask(text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), source: String = "Typed", onDone: (Line) -> Unit = {}) {
         if (!ready || text.isBlank()) return
         busy = true
         val mine = latest.incrementAndGet()
@@ -133,15 +140,14 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             askedAt = askedAtMs
             firstSoundAt = 0
             mouth.onFirstSound = ::firstSound
-            val reply = runCatching { assistant.reply(text, ::speak) }
+            val reply = runCatching { assistant.reply(text, source, ::speak) }
                 .getOrElse { Reply("Sorry, something went wrong on the phone.", Route.CHAT, false, note = it.javaClass.simpleName) }
             finish(waiting, reply, mine, onDone)
         }
     }
 
     private fun finish(waiting: Line, reply: Reply, mine: Int, onDone: (Line) -> Unit) {
-        runCatching { file.write(memory.toJson()) }.onFailure { status = "Could not save memory" }
-        facts = memory.all()
+        persist()
         cloudLog = gateway.log
         spentInr = meter.spentInr
         // Speech usually starts just after the first sentence is ready.
@@ -192,10 +198,68 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         if (index >= 0) lines[index] = line
     }
 
-    fun forget(id: Int) = worker.execute {
-        memory.delete(id)
-        runCatching { file.write(memory.toJson()) }.onFailure { status = "Could not save memory" }
+    private fun refresh() {
         facts = memory.all()
+        events = memory.events()
+    }
+
+    private fun persist(): Boolean {
+        val saved = canWrite && runCatching { file.write(memory.toJson()) }.isSuccess
+        if (!saved) status = "Could not save memory"
+        refresh()
+        return saved
+    }
+
+    fun forget(id: Int) = deleteEvents(setOf("note-$id"))
+
+    fun deleteEvents(ids: Set<String>) = worker.execute {
+        val media = memory.erase(ids)
+        assistant.invalidateEvidence()
+        lines.removeAll { line -> line.reply?.evidence?.any { it in ids } == true }
+        if (persist()) media.forEach { deleteMedia(context, it) }
+    }
+
+    fun change(changes: List<Change>, source: String, raw: String?) = worker.execute {
+        val text = changes.joinToString(", ") { (it.action + " " + it.item).trim() }
+        if (guard.inspect(text).holdsSecret) {
+            android.os.Handler(context.mainLooper).post {
+                android.widget.Toast.makeText(context, "Keep private values out of your checklist.", android.widget.Toast.LENGTH_LONG).show()
+            }
+            return@execute
+        }
+        val event = memory.record(source, text, "packing", changes, ocr = raw.orEmpty())
+        assistant.focus(event)
+        persist()
+    }
+
+    fun editEvent(event: Event, text: String) = worker.execute {
+        val secret = guard.inspect(text).holdsSecret
+        if (event.kind == "object") {
+            val changes = Personal.parse(text, memory.events())?.changes.orEmpty()
+            if (secret || changes.isEmpty() || changes.any { it.action !in setOf("place", "give", "clear") }) {
+                android.os.Handler(context.mainLooper).post {
+                    android.widget.Toast.makeText(context, "Try “My phone is under the table”.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                return@execute
+            }
+            assistant.focus(memory.record("Typed", text, "object", changes))
+        } else {
+            if (secret || Personal.isPersonal(text)) {
+                if (event.kind == "note") memory.revise(event.copy(isPrivate = true), text)
+                else memory.revise(event.copy(isPrivate = secret || event.isPrivate), text)
+            } else memory.revise(event, text)
+            assistant.invalidateEvidence()
+            lines.removeAll { it.reply?.evidence?.contains(event.id) == true }
+        }
+        persist()
+    }
+
+    fun saveMedia(kind: String, at: Long, media: String, labels: List<String>, ocr: String) = worker.execute {
+        val source = kind.replaceFirstChar { it.uppercase() }
+        val event = memory.record(source, "$source memory", kind, labels = labels, ocr = ocr, media = media, at = at)
+        assistant.focus(event)
+        if (persist()) lines += Line("Remember $kind", Reply(event.visualSummary(), Route.RECALL,
+            false, evidence = listOf(event.id)), null)
     }
 
     /** Tap to interrupt. */

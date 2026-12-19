@@ -45,14 +45,26 @@ internal fun phase(s: ScreenState) = when {
 }
 
 @Composable
-internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
+internal fun Home(s: ScreenState, a: ScreenActions, openPacking: () -> Unit, type: () -> Unit) {
     val phase = phase(s)
     var settings by rememberSaveable { mutableStateOf(false) }
+    var note by rememberSaveable { mutableStateOf(false) }
+    if (note) {
+        var draft by rememberSaveable { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { note = false }, title = { Text("Remember") },
+            text = { OutlinedTextField(draft, { draft = it }, minLines = 2,
+                placeholder = { Text("My phone is under the table") }) },
+            confirmButton = { Button({
+                note = false
+                a.send("Remember " + draft.trim().removePrefix("Remember ").removePrefix("remember "))
+            }, enabled = draft.isNotBlank() && s.canAsk) { Text("Save") } },
+            dismissButton = { TextButton({ note = false; a.talk() }) { Text("Use voice") } })
+    }
     if (settings) SpeechSettings(s, a) { settings = false }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val extraText = (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
         val reserve = if (phase == Phase.Idle && s.heard.isEmpty()) 0.dp else 60.dp
-        val diameter = (maxHeight - 390.dp - reserve - 75.dp * extraText +
+        val diameter = (maxHeight - 450.dp - reserve - 75.dp * extraText +
             (if (s.handsFreeAvailable) 0.dp else 48.dp)).coerceIn(128.dp, 225.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
@@ -69,7 +81,24 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
                 if (hint.isNotBlank()) Text(hint, color = Muted, textAlign = TextAlign.Center)
                 if (s.heard.isNotBlank()) Transcript(s)
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((icon, title) in listOf(Mark.Bookmark to "Remember", Mark.Pack to "Packing",
+                    Mark.Camera to "Photo", Mark.Video to "Record 10s")) {
+                    Column(Modifier.weight(1f).tile(16.dp).clickable(enabled = s.canAsk, role = Role.Button) {
+                        when (icon) {
+                            Mark.Pack -> openPacking()
+                            Mark.Bookmark -> note = true
+                            Mark.Camera -> a.capture("photo")
+                            else -> a.capture("video")
+                        }
+                    }.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Glyph(icon, if (s.canAsk) Cyan else Muted, 21.dp)
+                        Text(title, Modifier.padding(top = 4.dp), fontSize = 12.sp, lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for ((mark, name) in listOf(Mark.Camera to "Read a sign", Mark.Keys to "Keyboard")) {
                     Row(Modifier.weight(1f).clip(CircleShape)
                         .background(Brush.verticalGradient(listOf(Mint.copy(.035f), Mint.copy(.14f))))
@@ -116,7 +145,7 @@ internal fun Home(s: ScreenState, a: ScreenActions, type: () -> Unit) {
 }
 
 @Composable
-internal fun Chat(s: ScreenState, a: ScreenActions, typing: Boolean, type: (Boolean) -> Unit) {
+internal fun Chat(s: ScreenState, a: ScreenActions, typing: Boolean, openPacking: () -> Unit, type: (Boolean) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         if (!typing) {
             Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -125,7 +154,7 @@ internal fun Chat(s: ScreenState, a: ScreenActions, typing: Boolean, type: (Bool
                 Text("₹%.2f / ₹1.00".format(Locale.US, s.spentInr), color = Steel, fontSize = 15.sp)
             }
         }
-        Conversation(s, Modifier.weight(1f).fillMaxWidth())
+        Conversation(s, Modifier.weight(1f).fillMaxWidth(), a, openPacking)
         val phase = phase(s)
         if (phase != Phase.Idle && !typing) {
             Text(if (s.ready) phase.title + " · " + phase.hint else s.status,
