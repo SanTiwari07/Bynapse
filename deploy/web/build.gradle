@@ -1,0 +1,33 @@
+// This separate Gradle project keeps the browser toolchain out of the Android build.
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '2.4.0'
+    id 'org.teavm' version '0.14.1'
+}
+repositories { mavenCentral() }
+java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+dependencies {
+    implementation 'org.json:json:20240303'
+    implementation teavm.libs.jso
+}
+// TeaVM lacks the JDK normalizer, locale factory and aggregate number regex class.
+// Use native JS normalization and expand Unicode Number into its three categories.
+tasks.register('browserCore', Sync) {
+    from(providers.gradleProperty('corePath').getOrElse('../../core/src/main/kotlin')) {
+        exclude '**/EvalMain.kt'
+        filteringCharset = 'UTF-8'
+        filter { line -> line.replace('import java.text.Normalizer','import com.bynapse.web.nfkc')
+          .replace('Normalizer.normalize(text, Normalizer.Form.NFKC)', 'nfkc(text)')
+          .replace('Locale.forLanguageTag("hi-IN")','Locale("hi", "IN")')
+          .replace('\\p{N}', '\\p{Nd}\\p{Nl}\\p{No}')
+        }
+    }
+    into layout.buildDirectory.dir('browserCore')
+}
+kotlin.sourceSets.main.kotlin.srcDir(tasks.named('browserCore'))
+teavm.js {
+    mainClass = 'com.bynapse.web.BrowserKt'
+    targetFileName = 'buddy.js'
+    obfuscated = true
+    sourceMap = false
+}

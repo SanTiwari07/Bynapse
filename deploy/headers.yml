@@ -1,0 +1,21 @@
+customHeaders:
+  - pattern: '**'
+    headers:
+      - key: 'Content-Security-Policy'
+        value: "default-src 'self'; connect-src 'none'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      - key: 'X-Content-Type-Options'
+        value: 'nosniff'
+      - key: 'Referrer-Policy'
+        value: 'no-referrer'
+      - key: 'Permissions-Policy'
+        value: 'camera=(), microphone=(), geolocation=()'
+      - key: 'X-Frame-Options'
+        value: 'DENY'
+      - key: 'Strict-Transport-Security'
+        value: 'max-age=31536000'
+  - pattern: '*.apk'
+    headers:
+      - key: 'Content-Type'
+        value: 'application/vnd.android.package-archive'
+      - key: 'Content-Disposition'
+        value: 'attachment; filename="bynapse-demo.apk"'

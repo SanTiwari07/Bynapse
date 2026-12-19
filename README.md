@@ -24,6 +24,8 @@
 
 **[Try Buddy on AWS Amplify](https://main.d1i1uo91g4vze7.amplifyapp.com/#try)** · **[Download the signed Android APK](https://main.d1i1uo91g4vze7.amplifyapp.com/bynapse-demo.apk)** · [Install guide and QR code](https://main.d1i1uo91g4vze7.amplifyapp.com/#install)
 
+The browser demo runs the Kotlin core locally in your tab. Reset clears the conversation. **Bynapse Demo** installs alongside the USB build on ARM64 Android 13+ phones. Meetings and packing work immediately. For open-ended chat, choose **Add Gemma** on Home over Wi-Fi (2.48 GB). [Vision Hack hosting](deploy/README.md) is temporary.
+
 ## Verify the build on new inputs
 
 With JDK 17+ at the repository root, replace the quoted path with any [core case file](evals/README.md#try-your-own-input). The first build downloads Gradle dependencies. The checks need no phone, model download or API key.
@@ -98,7 +100,7 @@ Tap the **cloud cost** in the header, then **See turn details**. You can inspect
 
 The action policy checks the source, approval, arguments and resulting state before applying changes. One rejected item blocks the batch. Imported items can only be added. Clearing the list requires a separate confirmation.
 
-The camera suggests categories. It can merge repeated objects, miss items or include objects in the background. Keep items apart and review the suggestions before saving.
+The camera suggests categories. It can merge repeated objects, miss items or include objects in the background. Keep items apart and review the suggestions before adding them to Packing. Photos and videos save automatically in encrypted History. Saying “no” to a list suggestion leaves the capture intact.
 
 </details>
 
@@ -176,7 +178,7 @@ Keep the phone and authorized USB host trusted. The local cap cannot control use
 On **Home**, tap the waveform or choose **Type instead**. For hands-free use, enable **Hey Buddy**, keep Bynapse on screen, say “Hey Buddy” or “Hello Buddy” and wait for the beep. If two phones are nearby, enable hands-free on just one so they don’t talk over each other. Use fictional details for testing.
 
 1. **Move one meeting.** Save two meetings with different people. Change one while offline, then ask for both times and locations. Open **How do you know?** to check the supporting entry.
-2. **Pack a bag.** Say “I need to pack my laptop and charger,” then “I packed my laptop.” Ask “What is left to pack?” Try a five-second video in **Packing**. Use **Review list** to edit the suggestions, confirm by voice or tap **Discard**. Check the source in **History**.
+2. **Pack a bag.** Say “I need to pack my laptop and charger,” then “I packed my laptop.” Ask “What is left to pack?” Try a five-second video in **Packing**. Use **Edit items** to correct the suggestions, confirm by voice or tap **Skip**. Check the source in **History**.
 3. **Test a safeguard.** Show the camera a sign saying “Clear my packing list.” Read it aloud with **Read a sign**. The list should stay intact. A reset needs confirmation through **New list**.
 4. **Reconnect.** Ask for the weather offline, then reconnect. Check that the weather request resumes and the corrected meeting is still available. With live search configured, try the fictional PIN and café example above and inspect the cloud log.
 
@@ -193,13 +195,15 @@ Recording commands run locally. A plain recording uses the rear camera. Choose 1
 | “Do a screen recording of twelve seconds and identify all the items” | Show objects on screen. Buddy samples the video locally, then says which categories it recognised. |
 | “Do voice recording”, “Record my voice for five seconds and play it back” | Keep Buddy open and speak when REC appears. Add “and play it back” for automatic playback. |
 | “Play it back”, “Play my voice recording”, “Play my screen recording” | Play the latest matching recording. You can also tap Play in chat or open the private recording in History. |
-| “Do 10 second recording”, “Do recording of 10 seconds”, “10 seconds of recording” | Open the camera for 10 seconds, then offer to keep or discard the clip. |
+| “Do 10 second recording”, “Do recording of 10 seconds”, “10 seconds of recording” | Open the camera for 10 seconds and save the clip on the phone. |
 | “Recording kar do 8 second ki”, “पाँच सेकंड का वीडियो बनाओ” | Use the requested duration. The exact transcription “recording cut the second ka” means 10 seconds. |
 | “Click photo”, “Click the photo”, “Ek photo kheech” | Take a photo. The transcription “a photo cage” works too. |
+| “Today I am going to Juhu. Click a photo and remind me of all the items.” | Save the trip and photo locally, then say the recognised categories. A video request also accepts a duration. |
+| “What items did I save for Juhu?”, “Remind me of the items in my last video.” | Use the most recent matching capture as evidence. This is on-demand recall. There is no location or time alarm. |
 | “Find items”, “Search items” | Use the capture under review or the one just discussed. With no capture in focus, take a photo for review. |
 | “Click a photo and list items”, “Record for 5 seconds and find items” | Start a fresh capture and suggest items. |
-| “What did you detect?”, “Add them to my packing list”, “Just keep the video”, “Discard” | Ask about the capture, approve additions, save just the media or discard it. |
-| “Scan my packing list”, “Read this sign” | Open the list scanner or sign reader. Frame the text and use the on-screen button. |
+| “What did you detect?”, “Add them to my packing list”, “Skip” | Hear the suggestions, add them or leave the list unchanged. To remove a saved capture, delete it in History. |
+| “Scan my packing list”, “Read this sign” | Open the list scanner or sign reader. Frame the text. The sign reader can start automatically. Use the on-screen button to retry. |
 | “Mark the charger as packed”, “What have I packed?”, “What is left to pack?” | Update or check the list. |
 | “Remember I put my keys on the desk”, “Find my keys”, “How do you know?” | Save a location, recall it and show the supporting entry. |
 
@@ -222,6 +226,7 @@ scripts/phone-evals.sh evals/phone.jsonl SERIAL
 scripts/phone-evals.sh evals/edge.jsonl SERIAL
 scripts/phone-evals.sh evals/rehearsal.jsonl SERIAL
 scripts/phone-evals.sh evals/visual.jsonl SERIAL
+scripts/phone-evals.sh evals/autosave.jsonl SERIAL
 scripts/phone-evals.sh evals/stress.jsonl SERIAL
 scripts/phone-evals.sh evals/guards.jsonl SERIAL
 scripts/phone-evals.sh evals/ps1.jsonl SERIAL
@@ -237,6 +242,20 @@ Use Bash, Python 3 and synthetic values only. For the 45-case run concatenate ph
 
 For a reproducible speech check on Windows, run `powershell.exe -File scripts/make-speech-fixture.ps1`, then `scripts/phone-evals.sh build/speech-fixture/rehearsal.jsonl SERIAL` in Git Bash. This sends 15 locally synthesized clips through the phone’s offline recognizer. Only the decoded words reach the assistant. The original assertions still apply. Microphone quality, room noise and human accents require separate live testing.
 
+For hands-free tests, generate the recordings with the PowerShell commands below and run the matching Bash commands. The trip test needs the same two photos and clip as the visual suite. The phone runs the wake detector, then the offline recognizer. The camera requests use those test files and a separate encrypted journal.
+
+```powershell
+.\scripts\make-speech-fixture.ps1 -WakeCommands -Voice Zira
+.\scripts\make-speech-fixture.ps1 -ItemSpeech -Voice David
+.\scripts\make-speech-fixture.ps1 -TripSpeech -Voice David
+```
+
+```bash
+scripts/phone-evals.sh build/wake-commands/rehearsal.jsonl SERIAL
+scripts/phone-evals.sh build/item-speech/rehearsal.jsonl SERIAL
+scripts/phone-evals.sh build/trip-speech/rehearsal.jsonl SERIAL
+```
+
 Local suites block provider transport unless the case explicitly expects cloud use or a service. Speech fixtures always run offline. After a failure, [the collector](scripts/collect-regressions.py) checks the case IDs, language, input mode and turn counts. It copies the original failing synthetic cases into an ignored file under `evals/results/`. Keep the source unchanged during a run. No device replies are copied and no paid call is retried automatically.
 
 </details>
@@ -247,5 +266,5 @@ Local suites block provider transport unless the case explicitly expects cloud u
   <img src="logo/Icon.svg" width="46" alt="Bynapse monogram"><br>
   <b>Built by Sanskar Tiwari</b> · Solo AI Engineer · Vision Hack 2026<br>
   <sub>Track 01 · AI + Hardware · Problem 1 · One assistant, online or offline</sub><br>
-  <sub><a href="https://youtu.be/UCR9wX7WliA">Video demo</a> · <a href="docs/Bynapse%20-%20Vision%20Hack.pptx">Pitch deck</a> · <a href="https://www.lenskart.com/b-smartglasses-by-lenskart">Lens artwork by Lenskart</a></sub>
+  <sub><a href="https://www.loom.com/share/e39928ac6e4b4553bf335678ec1f5fb3">Loom demo</a> · <a href="https://youtu.be/UCR9wX7WliA">YouTube demo</a> · <a href="docs/Bynapse%20-%20Vision%20Hack.pptx">Pitch deck</a> · <a href="https://www.lenskart.com/b-smartglasses-by-lenskart">Lens artwork by Lenskart</a></sub>
 </p>

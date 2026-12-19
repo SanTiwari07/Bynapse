@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#07111b">
+  <meta name="description" content="Try Buddy in your browser or download Bynapse for Android. Remember a meeting, change the time and ask about it offline in English, Hindi or Hinglish.">
+  <meta property="og:title" content="Bynapse · Buddy remembers, even offline">
+  <meta property="og:description" content="Try Bynapse in your browser or install the Android voice assistant.">
+  <meta property="og:image" content="__URL__metro.png">
+  <meta property="og:url" content="__URL__">
+  <title>Bynapse · Your offline voice assistant</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="qr" viewBox="0 0 24 24"><path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm11-1h3v3h4m-7 4h3m4-8v1m0 7h-1"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="reset-icon" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></symbol>
+    <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18m-13 5h3"/></symbol>
+    <symbol id="pack" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M9 6V3h6v3m-6 7 2 2 4-4"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/><rect x="4" y="10" width="16" height="11" rx="3"/></symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+  <header>
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="./"><img src="icon.svg" width="38" height="38" alt="">Bynapse</a>
+      <div class="links">
+        <a href="#try">Try Buddy</a>
+        <a class="source" href="https://github.com/SanTiwari07/Bynapse" target="_blank" rel="noopener noreferrer">GitHub <svg><use href="#out"/></svg></a>
+        <a class="video" href="https://youtu.be/UCR9wX7WliA" target="_blank" rel="noopener noreferrer"><svg><use href="#play"/></svg> Watch demo</a>
+      </div>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <img class="metro" src="metro.png" alt="Smart glasses beside the window of a moving metro train" fetchpriority="high" width="2172" height="724">
+      <div class="wrap">
+        <div class="intro">
+          <p class="kicker">Vision Hack 2026</p>
+          <h1 id="headline">Buddy remembers.<br><span>Even offline.</span></h1>
+          <p class="lead">Change a meeting, read a sign or pack a bag by voice. Bynapse runs on your Android phone in English, Hindi and Hinglish.</p>
+          <div class="actions">
+            <a class="primary" download href="bynapse-demo.apk"><svg><use href="#download"/></svg>Download APK</a>
+            <a class="scan" href="#install"><svg><use href="#qr"/></svg> Scan to install</a>
+          </div>
+          <p class="spec">Android 13+ &nbsp;·&nbsp; ARM64 &nbsp;·&nbsp; __SIZE__ MB</p>
+        </div>
+      </div>
+    </section>
+    <section class="wrap demo" id="try" aria-labelledby="try-title">
+      <div class="guide">
+        <p class="kicker">Browser demo</p>
+        <h2 id="try-title">Try Buddy here.</h2>
+        <p>Pick an example, then send the suggested message or type your own. Each example starts a fresh chat.</p>
+        <div class="topics" role="group" aria-label="Example conversations">
+          <button data-topic="meeting" aria-pressed="true"><svg><use href="#calendar"/></svg>Change a meeting<svg><use href="#arrow"/></svg></button>
+          <button data-topic="packing" aria-pressed="false"><svg><use href="#pack"/></svg>Pack a bag<svg><use href="#arrow"/></svg></button>
+          <button data-topic="private" aria-pressed="false"><svg><use href="#lock"/></svg>Keep a PIN private<svg><use href="#arrow"/></svg></button>
+        </div>
+        <p class="fine">The app’s Kotlin code runs in this tab. Use fictional details. Voice, camera, live lookups and Gemma are available on Android.</p>
+      </div>
+      <div class="chat">
+        <div class="bar">
+          <span class="wave"><svg><use href="#sound"/></svg></span>
+          <strong>Buddy</strong>
+          <span id="status" role="status">Loading…</span>
+          <button id="reset" title="Clear chat and start over"><svg><use href="#reset-icon"/></svg>Reset</button>
+        </div>
+        <div id="messages" role="log" aria-label="Conversation" aria-live="polite">
+          <noscript>Enable JavaScript for the browser demo. The Android download works without it.</noscript>
+        </div>
+        <div class="entry">
+          <button id="suggest" hidden><span></span><svg><use href="#arrow"/></svg></button>
+          <form id="ask" autocomplete="off">
+            <input id="question" aria-label="Ask Buddy" placeholder="Ask Buddy…" maxlength="240" enterkeyhint="send" spellcheck="false" autocapitalize="sentences" disabled>
+            <button aria-label="Send message" disabled><svg><use href="#arrow"/></svg></button>
+          </form>
+        </div>
+      </div>
+    </section>
+    <section id="install" class="wrap install" aria-labelledby="install-title">
+      <div>
+        <p class="kicker">Android app</p>
+        <h2 id="install-title">Get Bynapse on your phone.</h2>
+        <p>Scan the code or <a download href="bynapse-demo.apk">download the signed APK</a> on an ARM64 phone running Android 13 or newer. Open the file and follow Android’s installation prompts.</p>
+        <p>Open <strong>Bynapse Demo</strong> and choose <strong>Type instead</strong> or allow microphone access for voice. Meetings and packing work right away. For open-ended chat, tap <strong>Add Gemma</strong> on Home over Wi-Fi. The optional model is 2.48 GB and works best with 8 GB of RAM.</p>
+        <details>
+          <summary>Verify the download</summary>
+          <p>Version 1.0-demo &nbsp;·&nbsp; com.bynapse.app.demo &nbsp;·&nbsp; SHA-256</p>
+          <code>__SHA256__</code>
+          <a href="bynapse-demo.apk.sha256" download>Save checksum</a>
+        </details>
+      </div>
+      <a href="__URL__" class="qr" aria-label="Open the Bynapse page"><img src="qr.png" width="176" height="176" loading="lazy" alt="QR code for the Bynapse download page"><span>Scan with your phone</span></a>
+    </section>
+  </main>
+  <footer class="wrap"><span>Built by Sanskar Tiwari</span><a href="https://github.com/SanTiwari07/Bynapse#phone-tests" target="_blank" rel="noopener noreferrer">Phone test results <svg><use href="#out"/></svg></a></footer>
+</body>
+</html>
