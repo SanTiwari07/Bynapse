@@ -39,6 +39,7 @@ data class ScreenState(
     val lines: List<Line> = emptyList(), val spentInr: Double = 0.0,
     val cloudLog: List<CloudLogEntry> = emptyList(), val facts: List<Fact> = emptyList(),
     val events: List<Event> = emptyList(), val scanText: String? = null,
+    val review: Event? = null, val duration: Int = 10,
     val cameraMode: String = "sign",
     val looking: Boolean = false, val reading: Boolean = false,
 ) {
@@ -54,7 +55,8 @@ data class ScreenActions(
     val change: (List<Change>, String) -> Unit = { _, _ -> },
     val editEvent: (Event, String) -> Unit = { _, _ -> },
     val deleteEvents: (Set<String>) -> Unit = {},
-    val capture: (String) -> Unit = {},
+    val capture: (String, Int) -> Unit = { _, _ -> },
+    val decide: (Boolean) -> Unit = {},
     val saveMedia: (String, List<String>, String) -> Unit = { _, _, _ -> },
     val closeCamera: () -> Unit, val read: () -> Unit,
 )
@@ -146,12 +148,31 @@ fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
                 val openPacking = { page = Page.Packing; typing = false }
                 if (state.scanText != null) ScanReview(state, actions)
                 if (state.looking && state.cameraMode in setOf("photo", "video")) {
-                    Capture(state.cameraMode == "video", actions.closeCamera, actions.saveMedia)
+                    Capture(state.cameraMode == "video", state.duration, actions.closeCamera, actions.saveMedia)
                     return@Column
                 }
                 if (state.looking) {
                     Camera(state, actions)
                     return@Column
+                }
+                state.review?.let { video ->
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp).fillMaxWidth().tile().padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!video.isPrivate) com.bynapse.app.MediaView(video.media, true, false)
+                            Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                                Text("Keep this video?", fontWeight = FontWeight.SemiBold)
+                                Text(when {
+                                    video.isPrivate -> "Private text detected"
+                                    video.labels.isEmpty() -> "No confident detections"
+                                    else -> video.labels.joinToString()
+                                }, color = Muted, maxLines = 2)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            TextButton({ actions.decide(false) }) { Text("Discard") }
+                            Button({ actions.decide(true) }) { Text("Keep video") }
+                        }
+                    }
                 }
                 if (!typing) Header(state, page) { actions.newChat(); page = Page.Home }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
