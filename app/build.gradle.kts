@@ -37,6 +37,8 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.5.2")
     implementation("androidx.camera:camera-lifecycle:1.5.2")
     implementation("androidx.camera:camera-view:1.5.2")
+    implementation("androidx.camera:camera-video:1.5.2")
+    implementation("com.google.ai.edge.litert:litert-ynnpack:2.5.0")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
     implementation(files("libs/sherpa-onnx-1.12.14.jar"))
 }
