@@ -20,6 +20,8 @@
 
 **Bynapse** is an Android voice assistant prototype for **B by Lenskart**. The phone stands in for the glasses. Buddy can remember plans, read signs and update a packing list offline. Questions that need fresh information can wait for the signal to return.
 
+**[Try Buddy on AWS Amplify](https://main.d1i1uo91g4vze7.amplifyapp.com/#try)** · **[Download the signed Android APK](https://main.d1i1uo91g4vze7.amplifyapp.com/bynapse-demo.apk)** · [Install guide and QR code](https://main.d1i1uo91g4vze7.amplifyapp.com/#install)
+
 ## The metro test
 
 You’re on the Bengaluru Metro, planning a trip to Mumbai. You tell Buddy, “My meeting is at 4 PM in Juhu.” The train enters a tunnel.
