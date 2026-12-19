@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import com.bynapse.app.LocalModel.Companion.stream
 import com.google.ai.edge.litertlm.Conversation
 import com.bynapse.core.Assistant
+import com.bynapse.core.ActionApproval
 import com.bynapse.core.CloudGateway
 import com.bynapse.core.CloudKind
 import com.bynapse.core.CloudTransport
@@ -37,7 +38,18 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-data class Line(val user: String, val reply: Reply?, val firstSoundMs: Long?)
+/** Numerical and fixed-code trace only. Never use user text or the pending private answer here. */
+data class TurnTrace(
+    val source: String,
+    val online: Boolean,
+    val elapsedMs: Long,
+    val calls: Int,
+    val costInr: Double,
+    val action: String?,
+    val saved: Boolean,
+)
+
+data class Line(val user: String, val reply: Reply?, val firstSoundMs: Long?, val trace: TurnTrace? = null)
 
 /** Connects the assistant to this phone's model, voice, network and storage, and holds what the screen shows. */
 class Buddy(private val context: Context, memoryName: String = "memory.enc") {
@@ -83,6 +95,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         private set
     private var evaluating = false
     private var evalTextOnly = false
+    private var evalCloud = false
     private var phoneSpeaking by mutableStateOf(false)
     private var cloudSpeaking by mutableStateOf(false)
     val speaking: Boolean get() = phoneSpeaking || cloudSpeaking
@@ -140,7 +153,8 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     /** Run between conversations on the worker so the last prefill has finished. */
-    internal fun resetForEval(index: Int, forceOffline: Boolean, textOnly: Boolean = false, done: () -> Unit) {
+    internal fun resetForEval(index: Int, forceOffline: Boolean, textOnly: Boolean = false,
+                              allowCloud: Boolean = false, done: () -> Unit) {
         check(BuildConfig.DEBUG)
         worker.execute {
             file = MemoryFile(context, "eval-$index.enc")
@@ -153,6 +167,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             offline = forceOffline
             evaluating = true
             evalTextOnly = textOnly
+            evalCloud = allowCloud
             evalPlaces = emptyList()
             startChat()
             assistant.prepareForNextTurn()
@@ -163,7 +178,10 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     /** A fresh chat with a fresh ₹1 budget. Memory is kept. */
     fun startChat() {
         meter = CostMeter()
-        val transports = if (!BuildConfig.DEBUG || !evaluating) cloud.transports else {
+        val transports = if (!BuildConfig.DEBUG || !evaluating) cloud.transports else if (!evalCloud) {
+            // Leave attempted requests visible to the evaluation, without spending a demo credit.
+            CloudKind.entries.associateWith { CloudTransport { error("External call outside test scope") } }
+        } else {
             val search = cloud.transports.getValue(CloudKind.SEARCH)
             val enabled = if (evalTextOnly) cloud.transports - CloudKind.LIVE else cloud.transports
             enabled + (CloudKind.SEARCH to CloudTransport { request ->
@@ -200,41 +218,54 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         busy = true
         val mine = latest.incrementAndGet()
         val waiting = Line(text, null, null).also { lines += it }
+        val reviewedId = review?.id
         worker.execute {
             running = mine
+            val online = isOnline()
+            val callOffset = gateway.log.size
+            memory.clearActionResult()
             askedAt = askedAtMs
             firstSoundAt = 0
             mouth.onFirstSound = ::firstSound
             val reply = runCatching {
-                val capture = review
+                val capture = review?.takeIf { it.id == reviewedId && guard.permitsReviewCommand(text) }
                 val add = capture != null && VisualPacking.addRequest(text)
                 val choice = if (capture != null) VideoCommand.decision(text) else null
-                if (capture != null && VisualPacking.asksForList(text.lowercase().trimEnd('?', '.', '।')) && !add &&
+                if (reviewedId != null && review?.id != reviewedId && guard.permitsReviewCommand(text) &&
+                    (VisualPacking.addRequest(text) || VideoCommand.decision(text) != null)) {
+                    Reply("That review has closed. Nothing changed.", Route.RECALL, false).also { speak(it.text) }
+                } else if (capture != null && VisualPacking.asksForList(text.lowercase().trimEnd('?', '.', '।')) && !add &&
                     VideoCommand.seconds(text) == null && !EgressGuard.mentionsSecret(text) &&
                     !Regex("""\b(?:take|capture|click|snap|shoot)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
                     guard.inspect(text)
-                    val names = VisualPacking.candidates(capture)
+                    // A plain video review can describe every detection. Only packing
+                    // prompts should filter out background objects such as chairs.
+                    val names = if (reviewPacking) VisualPacking.candidates(capture) else capture.labels
                     Reply(reviewPrompt(capture, names), Route.RECALL, false).also { speak(it.text) }
                 } else if (capture != null && (add || choice != null)) {
                     guard.inspect(text)
                     val keepOnly = VideoCommand.keepOnly(text)
                     val items = if (add || (reviewPacking && choice == true && !keepOnly)) VisualPacking.candidates(capture) else emptyList()
-                    resolveReview(add || choice == true, items).also { speak(it.text) }
+                    resolveReview(add || choice == true, items, ActionApproval.DETECTED).also { speak(it.text) }
                 } else assistant.reply(text, source, ::speak)
             }
                 .getOrElse { Reply("Sorry, something went wrong on the phone.", Route.CHAT, false, note = it.javaClass.simpleName) }
-            finish(waiting, reply, mine, onDone)
+            finish(waiting, reply, mine, source, online, callOffset, onDone)
         }
     }
 
-    private fun finish(waiting: Line, reply: Reply, mine: Int, onDone: (Line) -> Unit) {
-        persist()
+    private fun finish(waiting: Line, reply: Reply, mine: Int, source: String, online: Boolean,
+                       callOffset: Int, onDone: (Line) -> Unit) {
+        val saved = persist()
         cloudLog = gateway.log
         spentInr = meter.spentInr
         // Speech usually starts just after the first sentence is ready.
         val waitUntil = SystemClock.elapsedRealtime() + 1_500
         while (firstSoundAt == 0L && !hushed && SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(10)
-        val line = Line(waiting.user, reply, firstSoundAt.takeIf { it > 0 }?.minus(askedAt))
+        val calls = cloudLog.drop(callOffset)
+        val trace = TurnTrace(source, online, SystemClock.elapsedRealtime() - askedAt, calls.size,
+            calls.sumOf { it.costInr }, memory.lastAction, saved)
+        val line = Line(waiting.user, reply, firstSoundAt.takeIf { it > 0 }?.minus(askedAt), trace)
         replace(waiting, line)
         busy = mine != latest.get() && lines.any { it.reply == null }
         onDone(line)
@@ -260,6 +291,8 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         val waiting = Line(question, null, null).also { lines += it }
         worker.execute {
             running = mine
+            val callOffset = gateway.log.size
+            memory.clearActionResult()
             speak(assistant.backOnline(question))
             while (phoneSpeaking && !hushed) Thread.sleep(10)
             askedAt = SystemClock.elapsedRealtime()
@@ -267,7 +300,7 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
             mouth.onFirstSound = ::firstSound
             val reply = runCatching { assistant.answerWaiting(::speak) }.getOrNull()
                 ?: Reply("Waiting for the network.", Route.LIVE_INFO, false, note = "Stopped")
-            finish(waiting, reply, mine, onDone)
+            finish(waiting, reply, mine, "Resume", true, callOffset, onDone)
         }
         return true
     }
@@ -299,17 +332,28 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         if (persist()) media.forEach { deleteMedia(context, it) }
     }
 
-    fun change(changes: List<Change>, source: String, raw: String?) = worker.execute {
+    private fun blockedAction() {
+        android.os.Handler(context.mainLooper).post {
+            android.widget.Toast.makeText(context, "No changes saved. Check the names and try again.",
+                android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun change(changes: List<Change>, source: String, raw: String?, capture: Event? = null) = worker.execute {
         val text = changes.joinToString(", ") { (it.action + " " + it.item).trim() }
-        if (guard.inspect(text).holdsSecret) {
+        if (guard.privateDraft(text) || guard.privateDraft(raw.orEmpty())) {
             android.os.Handler(context.mainLooper).post {
                 android.widget.Toast.makeText(context, "Keep private values out of your checklist.", android.widget.Toast.LENGTH_LONG).show()
             }
             return@execute
         }
-        val event = memory.record(source, text, "packing", changes, ocr = raw.orEmpty())
-        assistant.focus(event)
-        persist()
+        val event = memory.applyAction(source, text, "packing", changes, ActionApproval.REVIEWED,
+            ocr = raw.orEmpty(), capture = capture) ?: return@execute blockedAction()
+        if (persist()) assistant.focus(event) else {
+            memory.erase(setOf(event.id))
+            refresh()
+            blockedAction()
+        }
     }
 
     fun editEvent(event: Event, text: String) = worker.execute {
@@ -322,7 +366,14 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
                 }
                 return@execute
             }
-            assistant.focus(memory.record("Typed", text, "object", changes))
+            val update = memory.applyAction("Typed", text, "object", changes, ActionApproval.REVIEWED)
+                ?: return@execute blockedAction()
+            if (persist()) assistant.focus(update) else {
+                memory.erase(setOf(update.id))
+                refresh()
+                blockedAction()
+            }
+            return@execute
         } else {
             if (secret || Personal.isPersonal(text)) {
                 if (event.kind == "note") memory.revise(event.copy(isPrivate = true), text)
@@ -407,36 +458,46 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         }
     }
 
-    fun decide(keep: Boolean) = finishReview(keep, emptyList())
-    fun approveItems(items: List<String>) = finishReview(true, items)
+    fun decide(id: String, keep: Boolean) = finishReview(id, keep, emptyList())
+    fun approveItems(id: String, items: List<String>) = finishReview(id, true, items)
 
-    private fun finishReview(keep: Boolean, items: List<String>) {
-        val clip = review ?: return
+    private fun finishReview(id: String, keep: Boolean, items: List<String>) {
+        val clip = review?.takeIf { it.id == id } ?: return
         awaitingReviewVoice = false
         hush()
         worker.execute {
             if (review?.id == clip.id) {
                 val action = if (!keep) "Discard" else if (items.isEmpty()) "Keep" else "Keep and add items from"
-                lines += Line("$action ${clip.kind}", resolveReview(keep, items), null)
+                lines += Line("$action ${clip.kind}", resolveReview(keep, items, ActionApproval.REVIEWED), null)
             }
         }
     }
 
-    private fun resolveReview(keep: Boolean, items: List<String>): Reply {
+    private fun resolveReview(keep: Boolean, items: List<String>, approval: ActionApproval): Reply {
         awaitingReviewVoice = false
         val clip = review ?: return Reply("No capture to review.", Route.RECALL, false)
         if (!keep) {
             review = null
             deleteMedia(context, clip.media)
-            return Reply("${clip.source} discarded.", Route.RECALL, false)
+            val message = when (reviewLanguage) {
+                Language.HINDI -> "हटा दिया।"
+                Language.HINGLISH -> "Hata diya."
+                else -> "${clip.source} discarded."
+            }
+            return Reply(message, Route.RECALL, false)
         }
-        val changes = VisualPacking.additions(items, memory.events())
-        if (changes.isNotEmpty() && (clip.isPrivate || guard.inspect(changes.joinToString { it.item }).holdsSecret)) {
+        if (items.isNotEmpty() && (clip.isPrivate || guard.privateDraft(items.joinToString()))) {
             return Reply("Please remove private values from the list and try again.", Route.RECALL, false)
         }
+        val changes = VisualPacking.additions(items, memory.events())
         val event = memory.record(clip.source, clip.text, clip.kind, labels = clip.labels,
             ocr = clip.ocr, media = clip.media, at = clip.at, privateCapture = clip.isPrivate)
-        val list = if (changes.isEmpty()) null else memory.record(clip.source, "Added from ${clip.kind}", "packing", changes)
+        val list = if (changes.isEmpty()) null else memory.applyAction(clip.source, "Added from ${clip.kind}",
+            "packing", changes, approval, capture = event)
+        if (changes.isNotEmpty() && list == null) {
+            memory.erase(setOf(event.id))
+            return Reply("Nothing saved. Review the item names and try again.", Route.RECALL, false)
+        }
         val evidence = listOfNotNull(list?.id, event.id)
         if (!persist()) {
             memory.erase(evidence.toSet())
@@ -464,8 +525,14 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     }
 
     /** Names and places the user has mentioned, so the offline recognizer spells them right. */
-    fun hints(): List<String> = COMMON_HINTS + facts.filterNot { it.isPrivate }
-        .flatMap { fact -> Regex("""\p{Lu}\p{L}{2,}""").findAll(fact.text).map { it.value } }.distinct().take(40)
+    fun hints(): List<String> {
+        val notes = facts.asReversed().filterNot { it.isPrivate }
+        val meetingNames = notes.mapNotNull { WITH_PERSON.find(it.text)?.groupValues?.get(1) }
+            .distinct().take(8)
+        val names = notes.flatMap { fact -> PROPER_NOUN.findAll(fact.text).map { it.value } }
+        return (COMMON_HINTS + meetingNames.flatMap { listOf(it, "meeting with $it") } + names)
+            .distinct().take(48)
+    }
 
     fun offlineVoices() = mouth.offlineVoices()
 
@@ -478,6 +545,11 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
     private fun firstSound() { if (firstSoundAt == 0L) firstSoundAt = SystemClock.elapsedRealtime() }
 
     private companion object {
-        val COMMON_HINTS = listOf("Buddy", "PIN", "OTP", "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
+        val COMMON_HINTS = listOf("Buddy", "PIN", "OTP", "ATM PIN", "UPI PIN", "I packed", "I unpacked",
+            "second recording", "do a recording", "record a video", "click photo", "find items", "search items",
+            "recording kar do", "photo kheecho", "packing list",
+            "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
+        val WITH_PERSON = Regex("""\bwith\s+([\p{L}\p{M}]+)""", RegexOption.IGNORE_CASE)
+        val PROPER_NOUN = Regex("""\p{Lu}\p{L}{2,}""")
     }
 }

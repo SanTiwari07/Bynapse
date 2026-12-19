@@ -93,6 +93,15 @@ class EgressGuard(private val vault: SecretVault) {
 
     internal fun containsValue(text: String) = vault.foundIn(text)
 
+    /** A pending password can itself sound like a confirmation or a camera command. */
+    @Synchronized
+    fun permitsReviewCommand(text: String): Boolean =
+        !awaitingPassword && !mentionsSecret(text) && !vault.foundIn(text)
+
+    /** Reading a draft in a dialog must not advance the conversation's privacy state. */
+    @Synchronized
+    fun privateDraft(text: String): Boolean = SceneText(text).looksPrivate || vault.foundIn(text)
+
     @Synchronized
     fun inspect(turn: String, context: List<String> = emptyList()): Verdict {
         val mentions = mentionsSecret(turn)
@@ -205,7 +214,8 @@ class EgressGuard(private val vault: SecretVault) {
     /** Right after a PIN is mentioned, any number may be part of it unless it is plainly a time. */
     private fun hasUnexplainedNumber(turn: String): Boolean {
         val numbers = SpokenDigits.runs(turn).filter { it.strong || it.digits.length >= 3 }
-        val isTime = SpokenDigits.tokens(turn).any { it in TIME_WORDS } && numbers.all { it.digits.length <= 3 }
+        val isTime = (SpokenDigits.tokens(turn).any { it in TIME_WORDS } ||
+            DOTTED_CLOCK.containsMatchIn(turn)) && numbers.all { it.digits.length <= 3 }
         return numbers.isNotEmpty() && !isTime
     }
 
@@ -309,12 +319,13 @@ class EgressGuard(private val vault: SecretVault) {
         /** Words that may point back at the secret. */
         private val POINTERS = setOf("it", "its", "that", "thats", "this", "same", "ye", "yeh", "wo", "woh", "vo", "यह", "ये", "वह", "वो")
         private val TIME_WORDS = setOf("baje", "am", "pm", "oclock", "clock", "बजे")
+        private val DOTTED_CLOCK = Regex("""(?<!\d)(?:1[0-2]|0?[1-9])\s*[ap]\.\s*m\.?(?!\p{L})""", RegexOption.IGNORE_CASE)
         private val TRAVEL_WORDS = setOf("train", "flight", "bus", "metro", "ट्रेन", "फ्लाइट", "बस")
 
         private val PASSWORD = Regex("""(?:pass[\s.-]?(?:words?|code|phrase|key)|pwd\b|secret\b|पास\s?(?:वर्ड|कोड)|सीक्रेट)(?:\s*(?:is\b|hai\b|है|was\b|=|:))?""")
         private val ASSIGNMENT = Regex("""(?:\s(?:is|was|hai|है)|[=:])$""")
         private val MATH = Regex("""[%+×*/÷=]""")
-        private val DURATION = Regex("""(?:^|\s)(?:for\s+)?(?:[1-9]|[12]\d|30)[ -]?(?:seconds?|secs?|s|सेकंड|सेकेंड)(?=\s|[.,!?।]|$)""")
+        private val DURATION = Regex("""(?:^|\s)(?:for\s+)?(?:[1-9]|[12]\d|30|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?|thirty)[ -]?(?:seconds?|secs?|s|सेकंड|सेकेंड)(?=\s|[.,!?।]|$)""")
         private val FRAGMENT_WORDS = setOf("remember", "please", "save", "note", "for", "me", "it", "is", "its", "s", "and",
             "then", "next", "last", "digits", "are", "double", "triple", "hundred", "thousand", "yaad", "rakhna", "rakho",
             "hai", "aur", "phir", "याद", "रखना", "रखो", "है", "और", "फिर", "डबल", "ट्रिपल", "सौ", "हजार", "हज़ार")
@@ -373,7 +384,7 @@ class EgressGuard(private val vault: SecretVault) {
             val joined = words.joinToString(" ", " ", " ")
             if (SECRET_PHRASES.any { " $it " in joined }) return true
             // "For 15 seconds" otherwise sounds like 415 to the homophone detector.
-            val numericText = if (VideoCommand.seconds(text) != null)
+            val numericText = if (VideoCommand.seconds(text) != null || VideoCommand.screenSeconds(text) != null)
                 DURATION.replace(SpokenDigits.normalize(text), " ") else text
             if (SpokenDigits.runs(numericText).none { it.digits.length >= 3 && (it.strong || it.digits.length >= 4) }) return false
             return words.any { it in PIN_MISHEARD || it in ACCOUNT_WORDS } ||

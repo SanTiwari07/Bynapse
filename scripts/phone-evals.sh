@@ -19,6 +19,18 @@ dir=/sdcard/Android/data/$pkg/files
 "${adb[@]}" shell am force-stop "$pkg"
 "${adb[@]}" shell mkdir -p "$dir"
 "${adb[@]}" shell test -s "$dir/model.litertlm" || { echo "Run scripts/install-model.sh first" >&2; exit 2; }
+if [[ "$cases" -ef "$root/build/speech-fixture/rehearsal.jsonl" ]]; then
+    clips=()
+    remote=()
+    for number in {01..15}; do
+        name="rehearsal-$number.pcm"
+        [[ -s "$root/build/speech-fixture/$name" ]] || { echo "Missing generated clip $number" >&2; exit 2; }
+        clips+=("$root/build/speech-fixture/$name")
+        remote+=("$dir/$name")
+    done
+    trap '"${adb[@]}" shell rm -f "${remote[@]}" || true' EXIT
+    "${adb[@]}" push "${clips[@]}" "$dir/"
+fi
 "${adb[@]}" push "$cases" "$dir/phone.jsonl"
 "${adb[@]}" shell rm -f "$dir/phone-results.json"
 "${adb[@]}" shell am start -W -n "$pkg/com.bynapse.app.EvalActivity"
@@ -35,6 +47,8 @@ out="$root/evals/results/phone-$(date +%Y%m%d-%H%M%S).json"
 "${adb[@]}" pull "$dir/phone-results.json" "$out"
 "${adb[@]}" shell am force-stop "$pkg"
 echo "Saved $out"
+# Use synthetic case files only. Collect original definitions locally, never re-run them here.
+"$python" "$root/scripts/collect-regressions.py" "$cases" "$out"
 "$python" - "$out" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -46,17 +60,20 @@ print("Case                   Lang      Result Route         Audio ms Calls    I
 for r in report["cases"]:
     print(f"{r['id']:22} {r['lang']:9} {'PASS' if r['pass'] else 'FAIL':6} {r['route']:13} "
           f"{str(r['firstWordMs']):>8} {r['cloudCalls']:5} {r['costInr']:6.3f}")
-    turns = [t for t in r.get("trace", []) if "failures" in t]
+    turns = r["trace"]
     for t in turns:
         print(f"  #{t['turn']:02} {t['route']}  online={t['onlineAtStart']}->{t['online']} "
               f"wait={t['networkWaitMs']} ms  audio={t['firstWordMs']} ms  elapsed={t['elapsedMs']} ms  "
               f"{t['calls']} calls  INR {t['costInr']:.4f}")
+        if "action" in t or "verification" in t:
+            print(f"      action={t.get('action', '-')}  verification={t.get('verification', '-')}  "
+                  f"evidence={t.get('evidenceCount', '-')}  saved={t.get('saved', '-')}")
         for call in t["services"]:
             print(f"      {call['kind']} {call['result']}  {call['latencyMs']} ms  INR {call['cost']:.4f}  "
                   f"privateRemoved={call['privateRemoved']}")
         for failure in t["failures"]:
             print("      FAIL", failure)
-    if not r["pass"] and not turns:
+    if not r["pass"] and not any(t["failures"] for t in turns):
         print("   FAIL (no per-turn diagnostics)")
 for key in ("byLanguage", "byCategory"):
     print("  ".join(f"{k} {v['passed']}/{v['total']}" for k,v in s[key].items()))

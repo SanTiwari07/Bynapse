@@ -130,7 +130,8 @@ class VisualEvalActivity : ComponentActivity() {
         check(VisualPacking.candidates(clip.copy(isPrivate = true)).isEmpty())
         memory.record("Typed", "Already packed", "packing", listOf(Change(suggestions.first(), "pack")))
         val additions = VisualPacking.additions(suggestions, memory.events())
-        memory.record("Video", "Added from video", "packing", additions)
+        check(memory.applyAction("Video", "Added from video", "packing", additions,
+            com.bynapse.core.ActionApproval.DETECTED, capture = clip) != null)
         val restored = Memory().apply { load(memory.toJson()) }
         val list = Personal.packing(restored.events())
         check(list.keys == suggestions.toSet() && list[suggestions.first()] == true)

@@ -5,13 +5,11 @@ object VideoCommand {
     const val DEFAULT = 10
     const val MAX = 30
 
-    private val preamble = Regex("""^(?:(?:hey buddy|buddy|please|can you|could you|would you|will you|i want you to|i need you to|kya tum|kya aap|क्या आप|कृपया) )+""")
     private val spaces = Regex("""[,\s]+""")
-    private val negative = Regex("""(?:^| )(?:don'?t|do not|no|not|never|stop|cancel|avoid|without|mat|nahi|nahin|ना|नहीं|मत|बंद)(?=[ .!?।]|$)""")
+    private val negative = Regex("""(?:^| )(?:don'?t|do not|no|not|never|stop|cancel|avoid|without|mat|nahi|nahin|band|rok|roko|ना|नहीं|मत|बंद|रोक|रोको|कैंसल)(?=[ .!?।]|$)""")
     private val indirect = Regex("""^(?:how (?:to|do|can|should)|did|why|when|should i|what happens|can i|could i|explain|tell me how|teach me|i said|if|अगर) """)
 
-    internal fun command(text: String) = SpokenDigits.normalize(text).replace('’', '\'')
-        .replace(spaces, " ").trim(' ', '?', '.', '!', '।').replaceFirst(preamble, "")
+    internal fun command(text: String) = SpokenCommand.body(text).replace(spaces, " ")
 
     fun permitsCapture(text: String): Boolean {
         val q = command(text)
@@ -23,9 +21,28 @@ object VideoCommand {
     private val duration = Regex("""(?:^| )((?:twenty[ -])?[\p{L}\p{M}\d]+)(?:[ -]?(?:seconds?|secs?|सेकंड|सेकेंड)|(?<=\d) ?s)(?=[ .!?।]|$)""")
     private val badTime = Regex("""(?:^| )(?:\S*[-−+.,:]\d+|\d+[- ]?(?:minutes?|hours?|mins?|m|मिनट)|minutes?|hours?|mins?|मिनट|घंटे|seconds?|secs?|सेकंड|सेकेंड)(?=[ .!?।]|$)""")
     private val conflictingTime = Regex("""(?:^| )(?:or|to|minus|negative|point|या|से|से लेकर|se|ya|and|और) @|@ (?:or|to|या|से|se|ya) |(?:^| )\d+ @|(?:^| )for(?: \d+)?$""")
-    private val startsVideo = Regex("""^(?:(?:record|shoot|take|make|capture|start) (?:a |the |this |one |ek )?(?:short )?(?:video|clip|recording)|record(?:ing)? for|remember what (?:i am|i'm) showing you)(?=[ .!?।]|$)""")
-    private val video = Regex("""^(?:(?:record|shoot|take|make|capture|start) (?:a |the |this |one |ek )?(?:short )?(?:@ )?(?:video|clip|recording)|(?:record|recording|start recording)(?: this)?(?: for)? @|remember what (?:i am|i'm) showing you|record(?: this)?(?= and |$))(?=[ .!?।]|$)""")
-    private val hindiVideo = Regex("""^(?:(?:ek|ye|yeh|एक|ये|यह) )?(?:@ (?:ka |ki |ke liye |का |की |के लिए )?)?(?:(?:video|वीडियो|recording|रिकॉर्डिंग) (?:@ (?:ke liye |के लिए )?)?(?:record|bana|banao|le|lo|shuru|start|रिकॉर्ड|बनाओ|बना|लो|शुरू)|(?:record|रिकॉर्ड) (?:karo|kar do|करो|कर दो))(?=[ .!?।]|$)""")
+    private const val MOVIE = """(?:video(?: recording)?|clip|(?:camera )?recording)"""
+    private const val ACTION = """(?:record|shoot|take|make|capture|start|begin)"""
+    private const val ARTICLE = """(?:a |the |this |one |ek )?(?:short )?"""
+    private const val SUBJECT = """(?:video|वीडियो|recording|रिकॉर्डिंग|रिकार्डिंग)"""
+    private const val RECORD = """(?:record|रिकॉर्ड|रिकार्ड)"""
+    private const val KAR = """(?:kar(?: do| de| dena| lo)?|karo|kijiye|कर(?: दो| दे| देना| लो)?|करो|कीजिए)"""
+    private const val TIME = """@(?: ka| ki| ke liye| का| की| के लिए)?"""
+    private const val START = """(?:start|shuru|chalu|शुरू|चालू)"""
+    private const val VIDEO_VERB = """(?:(?:$RECORD|$START)(?: $KAR)?|$KAR|bana(?: do| de| lo)?|banao|le(?: lo)?|lo|बना(?: दो| लो)?|बनाओ|लो|ले लो)"""
+    private val english = Regex("""^(?:$ACTION $ARTICLE(?:@ )?$MOVIE|(?:record|recording|start recording)(?: this)?(?: for)? @|remember what (?:i am|i'm) showing you|record(?: this)?(?= and |$))(?=[ .!?।]|$)""")
+    // The time can precede the noun, follow it, or come after the verb ("recording kar do das second ki").
+    private val hindi = Regex("""^(?:(?:ek|ye|yeh|एक|ये|यह) )?(?:$TIME )?(?:$SUBJECT (?:$TIME )?$VIDEO_VERB|$RECORD $KAR)(?: $TIME)?(?: abhi| अभी)?(?= (?:and|aur|और|for) |$)""")
+    private val timedRequest = Regex("""^(?:record(?:ing)? for |(?:$ACTION|do) (?!i |you |we |they |my )(?:.* )?$MOVIE(?: |$)|$SUBJECT (?:$VIDEO_VERB|cut|@)|$RECORD $KAR |$TIME $SUBJECT )""")
+    private val unclearTime = Regex("""(?:kar do|कर दो) (?:seconds?|secs?|सेकंड|सेकेंड)(?: |$)""")
+    // Short commands survive the wake-word handoff even if the recognizer drops "do".
+    // Only the full timed noun phrase qualifies, never mentions of a previous clip.
+    private const val LENGTH = """(?:(?:for|of) )?@"""
+    // The recognizer sometimes hears "do a recording" as "to a recording".
+    // Require a complete, timed request for this spelling.
+    private val misheardDo = Regex("""to a (?:@ $MOVIE|$MOVIE $LENGTH)""")
+    private val screen = Regex("""^(?:(?:(?:do|to|$ACTION) )?$ARTICLE(?:@ )?screen recording|(?:start )?record(?:ing)? (?:my |the |this )?screen)(?: |$)""")
+    private val shorthand = Regex("""(?:(?:do )?$ARTICLE@ (?:of )?$MOVIE|do $ARTICLE$MOVIE(?: $LENGTH)?|$MOVIE $LENGTH|$TIME (?:वीडियो|रिकॉर्डिंग|recording|video))(?: now)?(?: (?:and|aur|और) .+| for (?:my )?packing(?: list)?)?""")
     private val hindiNumbers = listOf(
         "shunya शून्य", "ek एक", "do दो", "teen तीन", "char chaar चार", "panch paanch पांच पाँच",
         "chhe cheh chhah छह छः छे", "saat सात", "aath आठ", "nau नौ", "das दस", "gyarah ग्यारह",
@@ -36,34 +53,65 @@ object VideoCommand {
     ).flatMapIndexed { index, names -> names.split(' ').map { it to index } }.toMap()
 
     /** Null means unrelated. Zero asks for a valid duration without opening the camera. */
-    fun seconds(command: String): Int? {
+    fun seconds(command: String): Int? = parse(command, screenOnly = false)
+
+    /** A screen request needs clarification, never an automatic rear-camera capture. */
+    internal fun screenSeconds(text: String): Int? =
+        if (text.contains("screen", ignoreCase = true)) parse(text, screenOnly = true) else null
+
+    private fun parse(command: String, screenOnly: Boolean): Int? {
         if (!permitsCapture(command)) return null
         val q = this.command(command)
+        // Whole-phrase aliases only. The S24 FE en-IN recognizer fused "do ten"
+        // into "deuten" during speech replay. Neither "cut" nor "deuten" is a general verb.
+        if (q == "recording cut the second ka" || q == "deuten second recording") return 10
         val times = duration.findAll(q).take(2).toList()
         val marked = duration.replace(q, " @ ").trim().replace(spaces, " ")
-        if (!video.containsMatchIn(marked) && !hindiVideo.containsMatchIn(marked)) {
-            return if (startsVideo.containsMatchIn(q) && (times.isNotEmpty() || badTime.containsMatchIn(q))) 0 else null
+        if (screen.containsMatchIn(marked) != screenOnly) return null
+        if (!screenOnly && !english.containsMatchIn(marked) && !hindi.containsMatchIn(marked) &&
+            !shorthand.matches(marked) && !misheardDo.matches(marked) &&
+            !shorthand.matches(SceneCommand.withoutItemSearch(marked))) {
+            val hasTime = times.isNotEmpty() || badTime.containsMatchIn(q) || q.any(Char::isDigit)
+            return if (hasTime && timedRequest.containsMatchIn(marked)) 0 else null
         }
-        if (times.size > 1 || badTime.containsMatchIn(marked) || conflictingTime.containsMatchIn(marked)) return 0
+        if (times.size > 1 || badTime.containsMatchIn(marked) || conflictingTime.containsMatchIn(marked) ||
+            unclearTime.containsMatchIn(q) || "@" in q) return 0
         val number = times.firstOrNull()?.groupValues?.get(1)
-            ?: return if ("@" in q) 0 else DEFAULT
+            ?: return DEFAULT
+        if (number in setOf("for", "to", "too", "won", "tree", "ate")) return 0
         val value = hindiNumbers[number] ?: SpokenDigits.runs(number).singleOrNull()?.digits?.toIntOrNull()
         return value?.takeIf { it in 1..MAX } ?: 0
     }
 
-    private const val TARGET = """(?:it|this|that|(?:the |this |my |that )?(?:video|photo|image|picture|recording|clip))"""
-    private val keepWithoutPacking = Regex("""(?:keep(?: $TARGET)?|(?:just |only )(?:keep|save)(?: $TARGET)?|(?:keep|save)(?: $TARGET)? only|(?:keep|save) only $TARGET|(?:sirf|bas) (?:photo |video |ise )?(?:save karo|rakh lo)|(?:सिर्फ|सिर्फ़|बस) (?:फोटो |वीडियो |इसे )?(?:सेव करो|रख लो))""")
-    fun keepOnly(text: String) = keepWithoutPacking.matches(command(text).removeSuffix(" please"))
-    private val accept = Regex("""(?:(?:yes|yeah|yep|yup|sure|ok|okay|haan|han|ha|हाँ|हां|जी)(?: please)?|(?:(?:yes|yeah|ok|okay|sure) )?(?:please )?(?:keep|save|store|remember)(?: $TARGET)?|(?:haan |han |हाँ |हां )?(?:ise |isko |video |photo |इसे |वीडियो |फोटो )?(?:rakh lo|rakho|rakhna|save karo|save kar do|रख लो|रखो|सेव करो|सेव कर दो))""")
-    private val decline = Regex("""(?:(?:no|nope|nah|nahi|nahin|नहीं)(?: thanks)?|(?:no )?(?:please )?(?:discard|delete|cancel|remove|trash)(?: $TARGET)?|(?:i )?(?:don't|dont|do not)(?: want to)? (?:keep|save|store)(?: $TARGET)?|(?:nahi |नहीं )?(?:ise |isko |video |photo |इसे |वीडियो |फोटो )?(?:hatao|hata do|delete karo|mat rakho|हटाओ|हटा दो|मत रखो|डिलीट करो))""")
+    private const val MEDIA = """(?:video|photo|pic|image|picture|recording|clip|वीडियो|फोटो|फ़ोटो|तस्वीर|रिकॉर्डिंग)"""
+    private const val TARGET = """(?:it|this|that|(?:the |this |my |that )?$MEDIA)"""
+    private const val HINDI_TARGET = """(?:ise|isse|isko|इसे|इसको|(?:ye |yeh |is |यह |ये |इस )?$MEDIA(?: ko| को)?)"""
+    private const val CONFIRM = """(?:yes|yeah|yep|yup|sure|ok|okay|haan|han|ha|हाँ|हां|ji haan|जी(?: हाँ| हां)?|theek hai|ठीक है)"""
+    private const val REJECT = """(?:no|nope|nah|nahi|nahin|नहीं)"""
+    private const val DO = """(?:kar do|kar de|kar dena|kar lo|karo|kijiye|करो|कर दो|कर दे|कर देना|कर लो|कीजिए)"""
+    private val affirmative = Regex(CONFIRM)
+    private val confirmationPrefix = Regex("""^$CONFIRM (?:please )?""")
+    internal fun withoutConfirmation(command: String) = command.replaceFirst(confirmationPrefix, "")
+
+    // A plain "yes" accepts the whole prompt. Asking to save the media alone never
+    // silently adds the detected items to a packing list.
+    private val saveMedia = Regex("""(?:just |only )?(?:keep|save|store|remember)(?: only)?(?: $TARGET)?(?: only)?""")
+    private val saveHindi = Regex("""(?:sirf |bas |सिर्फ |सिर्फ़ |बस )?(?:$HINDI_TARGET )?(?:(?:save|सेव) $DO|rakh lo|rakho|rakhna|rakh do|रख लो|रखो|रखना|रख दो)""")
+    private val decline = Regex("""$REJECT(?: thanks)?|(?:$REJECT )?(?:please )?(?:discard|delete|cancel|remove|trash)(?: $TARGET)?|(?:i )?(?:don'?t|do not)(?: want to)? (?:keep|save|store)(?: $TARGET)?""")
+    private val declineHindi = Regex("""(?:$REJECT )?(?:$HINDI_TARGET )?(?:(?:delete|discard|डिलीट|डिलिट) $DO|hatao|hata do|mita do|mat rakho|हटाओ|हटा दो|मिटा दो|मत रखो)""")
+
+    fun keepOnly(text: String): Boolean {
+        val request = withoutConfirmation(command(text))
+        return saveMedia.matches(request) || saveHindi.matches(request)
+    }
 
     /** An unrelated request, mixed decision or "don't delete it" leaves the review open. */
     fun decision(text: String): Boolean? {
-        val clean = command(text).removeSuffix(" please")
+        val clean = command(text)
         if (clean.isBlank() || EgressGuard.mentionsSecret(clean)) return null
         return when {
-            decline.matches(clean) -> false
-            accept.matches(clean) || keepWithoutPacking.matches(clean) -> true
+            decline.matches(clean) || declineHindi.matches(clean) -> false
+            affirmative.matches(clean) || keepOnly(clean) -> true
             else -> null
         }
     }

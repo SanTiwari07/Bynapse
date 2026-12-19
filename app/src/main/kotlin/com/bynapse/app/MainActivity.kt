@@ -223,6 +223,7 @@ class MainActivity : ComponentActivity() {
                 scan = { openCamera(Language.ENGLISH, "scan") },
                 dismissScan = { scanText = null },
                 change = { changes, source -> buddy.change(changes, source, if (source == "OCR") scanText else null) },
+                addFromHistory = { changes, event -> buddy.change(changes, event.source, null, event) },
                 editEvent = buddy::editEvent, deleteEvents = buddy::deleteEvents,
                 capture = { kind, seconds -> openCamera(Language.ENGLISH, kind, seconds) },
                 packCapture = { kind -> openCamera(if (hindi) Language.HINDI else Language.ENGLISH, kind, packing = true) },

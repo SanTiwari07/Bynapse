@@ -42,6 +42,11 @@ class Ears(private val context: Context) {
      * [recording] replaces the microphone with 16 kHz mono PCM, for repeatable tests.
      */
     fun listen(languageTag: String, hints: List<String> = emptyList(), recording: ParcelFileDescriptor? = null, listener: Listener) {
+        listenOnce(languageTag, hints, recording, listener, retryBusy = recording == null)
+    }
+
+    private fun listenOnce(languageTag: String, hints: List<String>, recording: ParcelFileDescriptor?,
+                           listener: Listener, retryBusy: Boolean) {
         if (!available) return listener.onError("This phone has no on-device speech recognition")
         val request = intent(languageTag)
         if (hints.isNotEmpty()) request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(hints))
@@ -52,7 +57,7 @@ class Ears(private val context: Context) {
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
         }
         val engine = recognizer ?: SpeechRecognizer.createOnDeviceSpeechRecognizer(context).also { recognizer = it }
-        engine.cancel()
+        if (session > 0) engine.cancel()
         val mine = ++session
         engine.setRecognitionListener(object : RecognitionListener {
             // Some phones send the finished words as "partial" results and then an empty final one.
@@ -77,12 +82,28 @@ class Ears(private val context: Context) {
             override fun onEndOfSpeech() {
                 if (session != mine) return
                 listener.onEndOfSpeech()
-                // The final result takes about a second more and rarely changes the words already heard.
-                main.postDelayed({ if (session == mine && heard().isNotEmpty()) { engine.cancel(); answer(heard()) } }, SETTLE_MS)
+                // A partial transcript often has the wrong name or a truncated digit group.
+                // Let the offline recognizer finalize those turns before acting on them.
+                val wait = if (PRECISE.containsMatchIn(heard())) FINAL_MS else SETTLE_MS
+                main.postDelayed({
+                    if (session == mine && heard().isNotEmpty()) {
+                        val partial = heard()
+                        answer(partial)
+                        if (session == mine + 1) engine.cancel()
+                    }
+                }, wait)
             }
             override fun onResults(results: Bundle) = answer(text(results) ?: heard())
             override fun onError(error: Int) = when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> answer(heard())
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> end {
+                    if (retryBusy && heard().isBlank()) {
+                        val ticket = session
+                        main.postDelayed({
+                            if (session == ticket) listenOnce(languageTag, hints, null, listener, retryBusy = false)
+                        }, 650)
+                    } else listener.onError(BUSY)
+                }
                 SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
                     end { listener.onError("The offline $languageTag speech pack is not installed") }
                 SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> end {
@@ -145,9 +166,12 @@ class Ears(private val context: Context) {
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 
-    private companion object {
-        const val NOT_HEARD = "I didn't catch that"
-        const val SETTLE_MS = 250L
+    companion object {
+        internal const val BUSY = "Speech recognition is busy. Please try again."
+        private const val NOT_HEARD = "I didn't catch that"
+        private const val SETTLE_MS = 250L
+        private const val FINAL_MS = 1_300L
+        private val PRECISE = Regex("""\b(?:pin|otp|password|passcode|meeting|appointment|unpack|pack|packed|record|recording|video|find|items?|objects?|पिन|पासवर्ड|मीटिंग|पैक|रिकॉर्डिंग|वीडियो|सामान)\b|\d[ -]?\d[ -]?\d""", RegexOption.IGNORE_CASE)
     }
 }
 

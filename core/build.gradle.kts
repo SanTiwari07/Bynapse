@@ -15,6 +15,15 @@ dependencies {
 
 tasks.test { inputs.dir(rootDir.resolve("evals")) }
 
+tasks.register<JavaExec>("demoPhrases") {
+    group = "verification"
+    description = "Exercise the same demo phrases offline and online, without live cloud calls."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.bynapse.core.DemoPhrasesKt")
+    workingDir = rootDir
+    jvmArgs("-Dstdout.encoding=UTF-8", "-Dfile.encoding=UTF-8")
+}
+
 tasks.register<JavaExec>("eval") {
     group = "verification"
     description = "Runs a .jsonl case file. New data: ./gradlew :core:eval -Pcases=path/to/file.jsonl"

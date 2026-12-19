@@ -32,7 +32,7 @@ internal object Sums {
 
     /** Null unless the whole question is one sum. Resolves follow-ups using [previousAnswer] when present. */
     fun answer(question: String, language: Language, previousAnswer: String? = null): String? {
-        var prepared = SpokenDigits.normalize(question).replace(Regex("""(?<=\d),(?=\d)"""), "")
+        var prepared = SpokenCommand.body(question).replace(Regex("""(?<=\d),(?=\d)"""), "")
         val prevNum = previousAnswer?.let { NUMBER_TOKEN.findAll(it).lastOrNull()?.value }
         if (prevNum != null) {
             if (PREV_REF.containsMatchIn(prepared)) {

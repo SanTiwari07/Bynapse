@@ -26,6 +26,8 @@ data class Reply(
     val capture: String? = null,
     val seconds: Int = VideoCommand.DEFAULT,
     val packingReview: Boolean = false,
+    /** Content-free decision from the memory verifier, absent on non-generative routes. */
+    val verification: String? = null,
 )
 
 /** One conversation. Every turn goes through [reply], online or offline, so context is never split in two. */
@@ -61,6 +63,12 @@ class Assistant(
     /** [speak] receives each sentence as soon as it is ready. It is not called for audio the cloud voice already played. */
     @Synchronized
     fun reply(user: String, source: String = "Typed", speak: (String) -> Unit): Reply {
+        // Imported content may describe an action, but only direct user input can ask for one.
+        if (source != "Typed" && source != "Voice") {
+            memory.blockActionSource()
+            return Reply("I couldn't verify that request. Nothing changed.", Route.RECALL, false)
+                .also { speak(it.text) }
+        }
         val language = Language.of(user)
         val route = Router.route(user)
         // Seen by the guard on every turn, so it knows when a secret was mentioned recently.
@@ -83,7 +91,7 @@ class Assistant(
                 // "My PIN is 4829, find lunch nearby": keep the PIN here and still answer the rest.
                 if (verdict is Verdict.Allow && verdict.dropped && !recall.localOnly(verdict.text.value)) answerRest(verdict, language, saved, speak) else saved
             }
-            Route.SHOW_PRIVATE -> showPrivate(user, language).let { shown ->
+            Route.SHOW_PRIVATE -> showPrivate(user, language, source).let { shown ->
                 if (verdict is Verdict.Allow && verdict.dropped && !recall.localOnly(verdict.text.value))
                     answerRest(verdict, language, shown, speak) else shown
             }
@@ -122,7 +130,7 @@ class Assistant(
             Route.SHOW_PRIVATE -> memory.privateFacts().filter { reply.onScreenOnly?.contains(it.text) == true }.map { it.event().id }
             Route.HISTORY -> (SpokenDate.past(user, memory.today())?.let(memory::on) ?: memory.all())
                 .asReversed().map { it.event().id }
-            Route.RECALL -> {
+            Route.RECALL -> reply.evidence.ifEmpty {
                 val matchedEvents = memory.retrieveEvents(user, limit = 3).map { it.id }
                 if (matchedEvents.isNotEmpty()) matchedEvents else {
                     val terms = SpokenDigits.tokens(user + " " + reply.text).filter { it.length > 3 }.toSet()
@@ -169,7 +177,7 @@ class Assistant(
         return Reply(say(language, Line.SAVED_PRIVATE), Route.SAVE_PRIVATE, false, note = "Private: stays on this phone")
     }
 
-    private fun showPrivate(user: String, language: Language): Reply {
+    private fun showPrivate(user: String, language: Language, source: String): Reply {
         fun kinds(text: String): List<Set<String>> {
             val canonical = SpokenDigits.tokens(text).joinToString(" ").replace("p i n", "pin")
                 .replace("o t p", "otp").replace("pass word", "password").replace("pass code", "passcode")
@@ -179,13 +187,17 @@ class Assistant(
         val asked = kinds(user)
         val all = memory.privateFacts()
         // An explicit qualifier must never select a different credential just because it was newer.
-        fun qualifier(text: String): Set<String>? {
-            val tokens = SpokenDigits.tokens(text)
+        fun qualifier(text: String, spoken: Boolean): Set<String>? {
+            val label = SpokenDigits.tokens(text).joinToString(" ").replace("a t m", "atm")
+                .replace("u p i", "upi")
+            // Dictation can render “A T M PIN” as “80 m pin”. Match only the adjacent
+            // label in speech. Never rewrite the stored words or the digits of the PIN.
+            val tokens = (if (spoken) SPOKEN_ATM.replace(label, "atm") else label).split(' ')
             return CREDENTIAL_GROUPS.firstOrNull { group -> tokens.any { it in group } }
         }
-        val requested = qualifier(user)
+        val requested = qualifier(user, source == "Voice")
         val best = all.lastOrNull { fact -> kinds(fact.text).any(asked::contains) &&
-            (requested == null || requested == qualifier(fact.text)) }
+            (requested == null || requested == qualifier(fact.text, fact.source == "Voice")) }
             ?: return Reply(say(language, Line.UNKNOWN), Route.SHOW_PRIVATE, false)
         // Join consecutive private fragments, stopping before any other labelled secret.
         val parts = mutableListOf(best)
@@ -209,7 +221,15 @@ class Assistant(
                 parts += next
             }
         }
-        val shown = parts.joinToString("\n") { it.text }
+        val shown = parts.joinToString("\n") { part ->
+            // The recognizer can split a single code across spaces. Keep the original visible
+            // and group literal digits only, never infer an ambiguous password from homophones.
+            val code = if (!password && part.source == "Voice") GROUPED_CODE.find(part.text) else null
+            if (code == null) part.text else {
+                val digits = SpokenDigits.literalDigits(code.value)
+                if (digits.length in 4..8 && digits !in part.text) "${part.text}\n$digits" else part.text
+            }
+        }
         return Reply(say(language, Line.ON_SCREEN), Route.SHOW_PRIVATE, false, onScreenOnly = shown)
     }
 
@@ -226,12 +246,15 @@ class Assistant(
     private fun onPhone(user: String, language: Language, route: Route, speak: (String) -> Unit, web: String? = null): Reply {
         val current = CurrentFacts()
         val timing = if (route == Route.RECALL) current.timeEvidence(user) else null
+        val facts = if (route == Route.RECALL) current.facts.map { current[it.text] } else emptyList()
+        val selected = timing ?: if (route == Route.RECALL) RecallVerifier.select(user, facts) else null
         val retrievedEvents = memory.retrieveEvents(user, limit = 5)
         val retrievedQa = memory.retrieveQa(user, limit = 4, excludeRecent = 3)
             .filterNot { current.stale(it.user, it.buddy) }
-        if (timing?.isEmpty() == true || (route == Route.RECALL && current.facts.isEmpty() &&
+        if (selected?.isEmpty() == true || (route == Route.RECALL && current.facts.isEmpty() &&
                 retrievedEvents.isEmpty() && retrievedQa.isEmpty() && recentTurns().isEmpty())) {
-            return Reply(say(language, Line.UNKNOWN), route, false, note = "Not in memory").also { speak(it.text) }
+            return Reply(say(language, Line.UNKNOWN), route, false, note = "Not in memory",
+                verification = "no_evidence").also { speak(it.text) }
         }
         val system = briefing(current)
         val recentNoteIds = current.facts.takeLast(20).map { "note-${it.id}" }.toSet()
@@ -247,6 +270,10 @@ class Assistant(
                 retrievedQa.forEach { append("- User asked: ${it.user} -> Buddy answered: ${it.buddy}\n") }
                 append("\n")
             }
+            if (selected != null) {
+                append("Use only the following relevant user facts for this answer:\n")
+                selected.forEach { append("- $it\n") }
+            }
             if (route == Route.RECALL) append("Answer only from the facts and saved memory. If they do not contain the answer, reply exactly: UNKNOWN\n")
             append("$user\n(${language.instruction})")
         }
@@ -258,12 +285,18 @@ class Assistant(
                 if (interrupted()) false else { candidate.append(piece); true }
             }
             val answer = candidate.toString().trim()
-            val evidence = timing ?: retrievedEvents.map { if (it.media.isNotBlank()) it.visualSummary() else current[it.text] }
-            val reason = RecallVerifier.rejection(answer, evidence, guard)
+            val evidence = selected ?: retrievedEvents.map { if (it.media.isNotBlank()) it.visualSummary() else current[it.text] }
+            val verdict = RecallVerifier.check(user, answer, evidence, guard)
+            val fallback = if (selected != null && (verdict == "incomplete" || verdict == "no_evidence"))
+                RecallVerifier.extract(user, selected, guard) else null
+            val reason = if (fallback == null) RecallVerifier.diagnostic(verdict) else null
             if (interrupted()) return Reply("…", route, false, note = "Stopped")
-            val verified = if (reason == null) answer else say(language, Line.UNKNOWN)
+            val verified = fallback ?: if (reason == null) answer else say(language, Line.UNKNOWN)
             speak(verified)
-            return Reply(verified, route, false, note = reason)
+            val ids = if (reason == null && selected != null) current.facts.asReversed()
+                .filter { current[it.text] in selected }.map { it.event().id } else emptyList()
+            return Reply(verified, route, false, note = reason, evidence = ids,
+                verification = if (fallback != null) "evidence_fallback" else verdict)
         }
         val sentences = SentenceStream()
         val spoken = StringBuilder()
@@ -488,7 +521,7 @@ class Assistant(
         private val SUBJECTS = setOf("meeting", "flight", "train", "appointment", "birthday", "dinner", "lunch", "party", "call", "class", "interview", "bus", "exam")
         private val SAME = mapOf("मीटिंग" to "meeting", "फ्लाइट" to "flight", "ट्रेन" to "train", "बर्थडे" to "birthday", "क्लास" to "class", "डिनर" to "dinner")
         private val PARTICIPANT = Regex("""(?:^| )with ([\p{L}\p{M}]+)|([\p{L}\p{M}]+) (?:ke saath|ke sath|के साथ|s meeting)(?: |$)""")
-        private val TIME_QUESTIONS = setOf("when", "time", "kab", "baje", "कब", "बजे", "समय")
+        private val TIME_QUESTIONS = setOf("when", "time", "where", "kab", "baje", "kahan", "कब", "बजे", "समय", "कहाँ", "कहां")
         private val SHORT_CHANGE = Regex("""\b(?:make it|move it|it is|it's|instead)\b""", RegexOption.IGNORE_CASE)
 
         private val SPOKEN_WHILE_STREAMING = setOf(Route.RECALL, Route.CHAT, Route.LIVE_INFO, Route.COMPLEX)
@@ -497,6 +530,8 @@ class Assistant(
             setOf("upi", "upipin", "यूपीआई"), setOf("atm", "atmpin", "एटीएम", "bank", "bankpin", "बैंक"),
             setOf("wifi", "वाईफाई"), setOf("locker", "लॉकर"),
         )
+        private val SPOKEN_ATM = Regex("""\b(?:80|eighty) m(?= (?:pin|p i n)\b)""")
+        private val GROUPED_CODE = Regex("""(?<!\d)\d+(?:[ -]+\d+)+(?!\d)""")
         private val SECRET_KINDS = listOf(
             setOf("pin", "mpin", "पिन", "atmpin", "upipin", "bankpin", "mypin", "merapin", "pincode", "पिनकोड"), setOf("otp", "ओटीपी", "myotp", "meraotp"),
             setOf("password", "pwd", "passcode", "passphrase", "passkey", "पासवर्ड", "पासकोड"),

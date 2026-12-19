@@ -92,11 +92,40 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     @Synchronized fun remember(text: String, isPrivate: Boolean, source: String = "Typed"): Fact =
         Fact(nextId++, text.trim(), clockMs(), isPrivate, source).also { facts += it }
 
+    /** Diagnostics deliberately contain neither submitted data nor item names. */
+    @Volatile var lastAction: String? = null
+        private set
+    @Synchronized fun clearActionResult() { lastAction = null }
+    @Synchronized internal fun blockActionSource() { lastAction = "blocked_source" }
+
+    @Synchronized fun applyAction(source: String, text: String, kind: String, changes: List<Change>,
+                                  approval: ActionApproval = ActionApproval.DIRECT, ocr: String = "",
+                                  capture: Event? = null): Event? {
+        val candidate = Event(newId(), clockMs(), source, text, kind, java.util.List.copyOf(changes), ocr = ocr)
+        val reason = ActionPolicy.rejection(events(), candidate, approval, capture)
+        if (reason != null) {
+            lastAction = "blocked_$reason"
+            return null
+        }
+        // Only approved names belong in the checklist journal. Never retain raw scan instructions here.
+        val event = if (source == "OCR") candidate.copy(ocr = "") else candidate
+        local += event
+        lastAction = approval.name.lowercase() + "_allowed"
+        return event
+    }
+
     @Synchronized fun record(source: String, text: String, kind: String, changes: List<Change> = emptyList(),
                              labels: List<String> = emptyList(), ocr: String = "", media: String = "",
-                             at: Long = clockMs(), privateCapture: Boolean = false): Event =
-        Event(newId(), at, source, text, kind, changes, labels.distinct(), ocr, media,
+                             at: Long = clockMs(), privateCapture: Boolean = false): Event {
+        if (kind == "packing" || kind == "object") {
+            require(labels.isEmpty() && media.isEmpty() && !privateCapture)
+            return requireNotNull(applyAction(source, text, kind, changes, ocr = ocr)) { "Action rejected by policy" }
+        }
+        require(kind in setOf("photo", "video") && changes.isEmpty())
+        require(source == "Camera" || source == kind.replaceFirstChar(Char::uppercase))
+        return Event(newId(), at, source, text, kind, changes, labels.distinct(), ocr, media,
             privateCapture || SceneText(ocr).looksPrivate || EgressGuard.mentionsSecret(text)).also { local += it }
+    }
 
     @Synchronized fun delete(id: Int) { erase(setOf("note-$id")) }
 
@@ -120,14 +149,21 @@ class Memory(internal val zone: ZoneId = ZoneId.of("Asia/Kolkata"), private val 
     @Synchronized fun revise(event: Event, value: String) {
         if (event.kind == "note") {
             val i = facts.indexOfFirst { "note-${it.id}" == event.id }
-            if (i >= 0) invalidateAnswers(facts[i])
-            if (i >= 0) facts[i] = facts[i].copy(text = value, source = "Typed", savedAtMs = clockMs(),
-                previous = event.text, isPrivate = event.isPrivate || EgressGuard.mentionsSecret(value))
+            val saved = facts.getOrNull(i) ?: return
+            if (saved.text != event.text) return
+            invalidateAnswers(saved)
+            facts[i] = saved.copy(text = value, source = "Typed", savedAtMs = clockMs(),
+                previous = saved.text, isPrivate = saved.isPrivate || event.isPrivate || EgressGuard.mentionsSecret(value))
         } else if (event.media.isNotBlank()) {
             val i = local.indexOfFirst { it.id == event.id }
+            val saved = local.getOrNull(i) ?: return
+            // Bind the edit to the stored capture. A stale or fabricated UI row cannot replace an
+            // action, unmask an older capture, or inject changes by borrowing another row's ID.
+            if (saved.kind !in setOf("photo", "video") || saved.media.isBlank() ||
+                event.copy(isPrivate = saved.isPrivate) != saved) return
             val labels = value.split(',').map { it.trim().lowercase() }.filter(String::isNotBlank).distinct()
-            if (i >= 0) local[i] = event.copy(labels = labels, previous = event.labels.joinToString(),
-                isPrivate = event.isPrivate || EgressGuard.mentionsSecret(value))
+            local[i] = saved.copy(labels = labels, previous = saved.labels.joinToString(),
+                isPrivate = saved.isPrivate || event.isPrivate || EgressGuard.mentionsSecret(value))
         }
     }
 

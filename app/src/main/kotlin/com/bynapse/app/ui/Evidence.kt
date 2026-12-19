@@ -174,7 +174,7 @@ internal fun MemoryCard(event: Event, events: List<Event>, actions: ScreenAction
     if (packing && !event.isPrivate) {
         val names = com.bynapse.core.VisualPacking.candidates(event)
         ItemsEditor("", Personal.packing(events), { packing = false }, names.joinToString("\n")) {
-            actions.change(it, event.source)
+            actions.addFromHistory(it, event)
             openPacking()
         }
     }

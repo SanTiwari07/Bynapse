@@ -13,6 +13,26 @@ Vision Hack · 19 December 2026 · Track 01, AI + Hardware · Problem 1, One ass
 
 The camera suggests categories, so repeated objects can collapse into one item. It can miss objects or pick up background items. Camera text is treated as data. A spoken or tapped confirmation controls the checklist update.
 
+To inspect a decision, tap the cost in the header and **See turn details**. Each entry shows the input method, connection, time to first sound, calls, verification outcome and action decision. Try asking about someone else’s meeting or saying “Reset my packing list”. Check that the app withholds the unsupported answer and leaves the list unchanged until you confirm **New list**.
+
+## Voice demo
+
+Keep Bynapse on screen, say “Hey Buddy”, wait for the beep, then say the request. The same commands run locally with or without connectivity. The recording is silent rear-camera video. Choose 1–30 seconds, or omit the duration for 10 seconds.
+
+| Try saying | What Buddy should do |
+|---|---|
+| “Do 10 second recording”, “Do recording of 10 seconds”, “10 seconds of recording” | Open the camera for 10 seconds, then offer to keep or discard the clip. |
+| “Recording kar do 8 second ki”, “पाँच सेकंड का वीडियो बनाओ” | Use the requested duration. The exact transcription “recording cut the second ka” means 10 seconds. |
+| “Click photo”, “Click the photo”, “Ek photo kheech” | Take a photo. The transcription “a photo cage” works too. |
+| “Find items”, “Search items” | Use the capture under review or the one just discussed. With no capture in focus, take a photo for review. |
+| “Click a photo and list items”, “Record for 5 seconds and find items” | Start a fresh capture and suggest items. |
+| “What did you detect?”, “Add them to my packing list”, “Just keep the video”, “Discard” | Ask about the capture, approve additions, save just the media or discard it. |
+| “Scan my packing list”, “Read this sign” | Open the list scanner or sign reader. Frame the text and use the on-screen button. |
+| “Mark the charger as packed”, “What have I packed?”, “What is left to pack?” | Update or check the list. |
+| “Remember I put my keys on the desk”, “Find my keys”, “How do you know?” | Save a location, recall it and show the supporting entry. |
+
+Run `./gradlew :core:demoPhrases` to regenerate [the phrase report](evals/results/demo-phrases.tsv). It checks synthetic transcripts with connectivity off and on. Each request starts with fresh test memory and any relevant evidence. Review choices and camera safeguards exercise their parsers directly. These cases measure command handling, not microphone accuracy. [Phone cases](evals/commands.jsonl) also check the requested camera mode, duration and packing-review flag without opening a real camera.
+
 ## Device evidence
 
 [Machine-readable results](evals/verified.json) contain aggregate measurements from debug runs on 19 December. Each case starts with fresh test memory. Input was typed and times are from dispatch to first audio, which can be an acknowledgement. The runs used app-level connectivity changes. Human speech in a noisy room and a physical airplane-mode handover still need a live demonstration.
@@ -58,6 +78,8 @@ scripts/phone-evals.sh evals/phone.jsonl SERIAL
 scripts/phone-evals.sh evals/edge.jsonl SERIAL
 scripts/phone-evals.sh evals/rehearsal.jsonl SERIAL
 scripts/phone-evals.sh evals/visual.jsonl SERIAL
+scripts/phone-evals.sh evals/stress.jsonl SERIAL
+scripts/phone-evals.sh evals/guards.jsonl SERIAL
 scripts/phone-evals.sh evals/live.jsonl SERIAL  # optional, spends provider quota
 python scripts/summarize-evals.py evals/results/phone-TIMESTAMP.json
 ```
@@ -66,8 +88,13 @@ Use Bash, Python 3 and synthetic values only. For the 45-case run concatenate ph
 
 [Core cases](evals/cases.jsonl) check whether an outgoing request is allowed and which values it must include or exclude. [Phone checks](app/src/debug/kotlin/com/bynapse/app/EvalActivity.kt) record routes, network validation, audio timing, failures and cost per turn. They check replies and payloads with both the application vault and independent Unicode-normalized sentinels. The runner fails on incorrect answers, missing audio, failed required services or detected leaks. Raw reports stay local. The summarizer checks trace totals and emits counts without transcripts.
 
+For a reproducible speech check on Windows, run `powershell.exe -File scripts/make-speech-fixture.ps1`, then `scripts/phone-evals.sh build/speech-fixture/rehearsal.jsonl SERIAL` in Git Bash. This sends 15 locally synthesized clips through the phone’s offline recognizer. Only the decoded words reach the assistant. The original assertions still apply. Microphone quality, room noise and human accents require separate live testing.
+
+Local suites block provider transport unless the case explicitly expects cloud use or a service. Speech fixtures always run offline. After a failure, [the collector](scripts/collect-regressions.py) checks the case IDs, language, input mode and turn counts. It copies the original failing synthetic cases into an ignored file under `evals/results/`. Keep the source unchanged during a run. No device replies are copied and no paid call is retried automatically.
+
 ## Implementation
 
 - [Assistant](core/src/main/kotlin/com/bynapse/core/Assistant.kt) links schedule changes to the relevant event and participant. [Memory](core/src/main/kotlin/com/bynapse/core/Memory.kt) persists notes and linked events. [Recall](core/src/main/kotlin/com/bynapse/core/Recall.kt) handles personal lookups and checklist actions.
-- [RecallVerifier](core/src/main/kotlin/com/bynapse/core/RecallVerifier.kt) checks complete generated recall answers for unsupported numbers, conflicting times and known secrets before speaking or saving them. It cannot verify every free-form claim.
+- [RecallVerifier](core/src/main/kotlin/com/bynapse/core/RecallVerifier.kt) checks a generated recall answer against the relevant person and latest matching evidence before speaking or saving it. It withholds conflicting claims, unsupported details and known private values. When the model abstains, tightly constrained extraction can recover a name, home city or time. Cross-script translation and free-form claims remain limitations.
+- [ActionPolicy](core/src/main/kotlin/com/bynapse/core/ActionPolicy.kt) validates the source, approval, arguments and projected state before committing a batch. A rejected item blocks the batch. Capture approvals are tied to specific evidence. Imported items can only be added and bulk deletion requires review. These checks are deterministic.
 - [EgressGuard](core/src/main/kotlin/com/bynapse/core/EgressGuard.kt) separates public requests from private phrases. [CloudGateway](core/src/main/kotlin/com/bynapse/core/CloudGateway.kt) checks again before sending. Both are deterministic. [Regression cases](evals/edge.jsonl) cover corrected and separate PINs, stale meeting times and missing facts.

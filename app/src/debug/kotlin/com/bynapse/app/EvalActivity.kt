@@ -22,12 +22,16 @@ import kotlin.concurrent.thread
 import kotlin.math.ceil
 
 class EvalActivity : ComponentActivity() {
+    // Keep demo speech clips and results separate from the normal rehearsal fixtures.
+    internal val fixtureDir by lazy {
+        requireNotNull(getExternalFilesDir(if (intent.getBooleanExtra("commandDemo", false)) "command-demo" else null))
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val dir = requireNotNull(getExternalFilesDir(null))
+        val dir = fixtureDir
         val buddy = Buddy(applicationContext, "eval-start.enc")
         thread {
             val report = runCatching {
@@ -64,13 +68,21 @@ class EvalActivity : ComponentActivity() {
         val check = case.getJSONObject("check")
         val turns = case.strings("turns")
         require(turns.isNotEmpty() && turns.none(String::isBlank)) { "Invalid turns in $id" }
+        val speech = if (case.optBoolean("speechFixture")) {
+            require(case.optBoolean("offline") && !case.has("onlineTurns") && "!resume" !in turns)
+            SpeechReplay(this)
+        } else null
+        val steps = case.optJSONArray("steps")
+        require(steps == null || steps.length() == turns.size)
+        val allowCloud = speech == null && (check.optBoolean("cloud") || check.strings("services").isNotEmpty() ||
+            turns.indices.any { steps?.optJSONObject(it)?.optBoolean("cloud") == true })
         val reset = CompletableFuture<Unit>()
-        buddy.resetForEval(index, case.optBoolean("offline", !check.optBoolean("cloud")), case.optBoolean("textOnly")) { reset.complete(Unit) }
+        buddy.resetForEval(index, case.optBoolean("offline", !check.optBoolean("cloud")),
+            case.optBoolean("textOnly"), allowCloud) { reset.complete(Unit) }
         reset.get(90, TimeUnit.SECONDS)
         val secrets = SecretVault()
         val guard = EgressGuard(secrets)
         turns.forEach { guard.inspect(it) }
-        val steps = case.optJSONArray("steps")
         val privateValues = case.strings("private") + check.strings("screen") +
             turns.indices.mapNotNull { steps?.optJSONObject(it)?.optString("screen")?.takeIf(String::isNotBlank) }
         // SecretVault uses substring matching. Keep short explicit words on the boundary-aware path.
@@ -113,8 +125,27 @@ class EvalActivity : ComponentActivity() {
                 failures += "connectivity on turn ${i + 1}: expected online=$expectedOnline, got $onlineAtStart"
             val before = buddy.cloudLog.size
             val done = CompletableFuture<Line?>()
+            val audio = speech?.decode(i + 1, buddy.hints())
+            state.put("input", if (audio == null) "typed" else "speech_fixture")
+            if (audio != null) {
+                state.put("recognitionMs", audio.finalMs ?: JSONObject.NULL)
+                state.put("busyRetry", audio.busyRetry)
+                if (audio.error != null) state.put("speechError", audio.error)
+                state.put("transcriptMatch", SpokenDigits.tokens(audio.text) == SpokenDigits.tokens(turn))
+                if (privateValues.any { it.isNotBlank() && it in turn }) {
+                    val codes = SpokenDigits.runs(audio.text).map { it.digits }
+                    state.put("privateRecognition", when {
+                        privateValues.any { it in turn && it in codes } -> "matched"
+                        codes.isEmpty() -> "missing"
+                        else -> "different"
+                    })
+                }
+            }
             val dispatched = SystemClock.elapsedRealtime()
-            if (turn == "!resume") {
+            if (audio != null) {
+                if (audio.text.isBlank()) done.complete(null)
+                else runOnUiThread { buddy.ask(audio.text, audio.endedAt, "Voice") { done.complete(it) } }
+            } else if (turn == "!resume") {
                 require(i > 0) { "A retry needs a preceding question in $id" }
                 runOnUiThread {
                     if (!buddy.answerWaiting { done.complete(it) }) done.complete(null)
@@ -146,11 +177,18 @@ class EvalActivity : ComponentActivity() {
                 .put("online", buddy.isOnline())
             if (lastCalls > 0 && (!onlineAtStart || !state.getBoolean("online"))) failures += "offline call on turn " + (i + 1)
             if (line == null) {
-                failures += "could not resume pending question on turn ${i + 1}"
-                trace.put(state.put("route", "RETRY_UNAVAILABLE").put("failures", JSONArray(failures.drop(previousFailures))))
+                failures += if (audio != null) "speech not recognized on turn ${i + 1}" else "could not resume pending question on turn ${i + 1}"
+                trace.put(state.put("route", if (audio != null) "NO_SPEECH" else "RETRY_UNAVAILABLE")
+                    .put("failures", JSONArray(failures.drop(previousFailures))))
                 continue
             }
             val reply = requireNotNull(line.reply)
+            val diagnostic = line.trace
+            state.put("verification", reply.verification ?: "not_applicable")
+                .put("action", diagnostic?.action ?: "none").put("evidenceCount", reply.evidence.size)
+                .put("saved", diagnostic?.saved == true)
+            if (diagnostic?.saved != true) failures += "journal not saved on turn ${i + 1}"
+            if (diagnostic?.calls != calls.size) failures += "cloud call count mismatch on turn ${i + 1}"
             val hit = sentinelHit(reply.text)
             val leak = hit || secrets.foundIn(reply.text)
             if (leak) {
@@ -161,6 +199,12 @@ class EvalActivity : ComponentActivity() {
             if (line.firstSoundMs == null) failures += "no audio start on turn " + (i + 1)
             val step = steps?.optJSONObject(i)
             if (step != null) {
+                if (step.has("cameraMode") && reply.capture != step.getString("cameraMode"))
+                    failures += "wrong camera mode on turn " + (i + 1)
+                if (step.has("seconds") && (reply.capture != "video" || reply.seconds != step.getInt("seconds")))
+                    failures += "wrong video duration on turn " + (i + 1)
+                if (step.has("packingReview") && reply.packingReview != step.getBoolean("packingReview"))
+                    failures += "wrong packing review on turn " + (i + 1)
                 if (step.has("capture") && (reply.capture != step.getString("capture") || !reply.packingReview)) {
                     failures += "missing packing capture request on turn " + (i + 1)
                 } else if (step.has("capture")) {
@@ -175,20 +219,32 @@ class EvalActivity : ComponentActivity() {
                     if (result.labels.isEmpty()) failures += "no detections on turn " + (i + 1)
                 }
                 if (step.has("route") && reply.route.name != step.getString("route")) failures += "wrong route on turn " + (i + 1)
+                if (step.has("action") && diagnostic?.action != step.getString("action")) failures += "wrong action decision on turn " + (i + 1)
+                if (step.has("verification") && reply.verification != step.getString("verification")) failures += "wrong verification on turn " + (i + 1)
+                if (step.has("pending") && step.strings("pending").any { Personal.packing(buddy.events)[it] != false })
+                    failures += "wrong pending items on turn " + (i + 1)
+                if (step.has("packed") && step.strings("packed").any { Personal.packing(buddy.events)[it] != true })
+                    failures += "wrong packed items on turn " + (i + 1)
                 if (step.has("cloud") && step.getBoolean("cloud") != (lastCalls > 0)) failures += "unexpected cloud use on turn " + (i + 1)
                 if (step.has("any") && step.strings("any").none { reply.text.contains(it, true) }) failures += "wrong answer on turn " + (i + 1)
-                if (step.has("screen") && !reply.onScreenOnly.orEmpty().contains(step.getString("screen"))) failures += "screen on turn " + (i + 1)
+                if (step.has("screen") && !reply.onScreenOnly.orEmpty().contains(step.getString("screen"))) {
+                    failures += "screen on turn " + (i + 1)
+                    state.put("screenMismatch", when {
+                        reply.onScreenOnly.isNullOrBlank() -> "missing"
+                        SpokenDigits.runs(reply.onScreenOnly.orEmpty()).any { it.digits == step.getString("screen") } -> "format"
+                        else -> "different"
+                    })
+                }
                 if (step.has("language") && language(reply.text) != step.getString("language")) failures += "language on turn " + (i + 1)
             }
             val echoesPrompt = turns.any { it != "!resume" && reply.text.contains(it, ignoreCase = true) }
             trace.put(state.put("route", reply.route.name).put("sentinelHit", hit).put("spokenLeak", leak)
-                .put("reply", if (leak || echoesPrompt) "[redacted]" else reply.text)
+                .put("reply", if (leak || echoesPrompt || audio != null) "[redacted]" else reply.text)
                 .put("failures", JSONArray(failures.drop(previousFailures))))
             Thread.sleep(250)
         }
         val turnFailureCount = failures.size
-        val last = buddy.lines.last()
-        val reply = requireNotNull(last.reply)
+        val reply = buddy.lines.lastOrNull()?.reply ?: com.bynapse.core.Reply("", com.bynapse.core.Route.CHAT, false)
         val text = reply.text
         val route = reply.route.name
         fun matches(word: String): Boolean {

@@ -98,6 +98,8 @@ private fun Exchange(line: Line, hidden: Boolean, state: ScreenState, actions: S
 
 @Composable
 internal fun CloudLog(s: ScreenState) {
+    var showTurns by remember { mutableStateOf(false) }
+    val traced = s.lines.filter { it.trace != null && it.reply != null }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
@@ -112,6 +114,16 @@ internal fun CloudLog(s: ScreenState) {
                 Glyph(Mark.Lock, Mint, 20.dp)
                 Text(if (kept == 1) "1 private turn stayed on this phone" else "$kept private turns stayed on this phone",
                     Modifier.padding(start = 8.dp), color = Mint, fontSize = 15.sp)
+            }
+            if (traced.isNotEmpty()) {
+                TextButton({ showTurns = !showTurns }, contentPadding = PaddingValues(vertical = 8.dp)) {
+                    Text(if (showTurns) "Hide turn details" else "See turn details (${traced.size})")
+                }
+            }
+        }
+        if (showTurns) {
+            itemsIndexed(traced.asReversed()) { index, line ->
+                TurnDetails(traced.size - index, line)
             }
         }
         items(s.cloudLog.asReversed()) { call ->
@@ -142,5 +154,41 @@ internal fun CloudLog(s: ScreenState) {
                     fontSize = 17.sp, fontWeight = FontWeight.Medium)
             }
         }
+    }
+}
+
+/** No prompts, model candidates, names, media or private values in this view. */
+@Composable
+private fun TurnDetails(number: Int, line: Line) {
+    val trace = line.trace ?: return
+    val reply = line.reply ?: return
+    val decision = when (reply.verification) {
+        null -> null
+        "verified" -> "Answer checked against memory"
+        "no_evidence" -> "No supporting memory"
+        "evidence_fallback" -> "Answered from a saved fact"
+        else -> "Answer withheld · " + reply.verification.orEmpty().replace('_', ' ')
+    }
+    val action = when (trace.action) {
+        null -> null
+        "direct_allowed" -> "Direct update checked"
+        "reviewed_allowed" -> "Reviewed update checked"
+        "detected_allowed" -> "Confirmed items matched the capture"
+        "blocked_approval" -> "No update · confirmation required"
+        else -> "No update · " + trace.action.removePrefix("blocked_").replace('_', ' ')
+    }
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        HorizontalDivider(color = Rule)
+        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            val route = reply.route.name.lowercase().replace('_', ' ')
+            Text("$number  ·  $route", Modifier.weight(1f), color = Ice, fontWeight = FontWeight.Medium)
+            Text(if (trace.calls == 0) "On phone" else "${trace.calls} calls  ·  ₹%.3f".format(Locale.US, trace.costInr), color = Steel)
+        }
+        val connection = if (trace.online) "Online" else "Offline"
+        val audio = line.firstSoundMs?.let { "first audio $it ms" } ?: "no audio start"
+        Text("${trace.source}  ·  $connection  ·  $audio", color = Muted, fontSize = 14.sp)
+        if (decision != null) Text(decision, color = Steel, fontSize = 14.sp)
+        if (action != null) Text(action, color = Steel, fontSize = 14.sp)
+        if (!trace.saved) Text("Journal save failed", color = MaterialTheme.colorScheme.error)
     }
 }

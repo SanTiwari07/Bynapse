@@ -73,9 +73,7 @@ object Router {
     private val EXPLAIN = words("why explain kyun kyon samjhao क्यों समझाओ समझाइए")
     private val NOW = words("today now aaj abhi latest current आज अभी")
     private val LIVE_PHRASES = listOf("near me", " near ", "open now", "right now", "running late", "who won", "aas paas", "ke paas", "paas mein", "आस पास", "के पास", "पास में")
-    private val READ_PHRASES = listOf(
-        "read this", "read that", "read the", "this say", "that say", "sign say", "poster say", "kya likha", "padh ke", "padho", "क्या लिखा", "पढ़ो", "पढ़ कर", "पढ़कर",
-    )
+    private val history = Regex("""(?:show|list|open|read) (?:me )?(?:my |the )?(?:saved memories|memories|history)|(?:meri |मेरी )?(?:history|हिस्ट्री) (?:dikhao|दिखाओ)""")
     private val COMPLEX_WORDS = words("compare itinerary essay analyse analyze strategy detailed tulna vistaar तुलना विस्तार")
     private val COMPLEX_PHRASES = listOf("in detail", "step by step", "pros and cons", "plan a", "plan my", "detail mein", "विस्तार से")
 
@@ -97,8 +95,11 @@ object Router {
             val wantsIt = !EgressGuard.givesPassword(text) && (asks || (REVEAL.containsMatchIn(padded) && !any(GIVES) && !any(KEEP)))
             return if (wantsIt && !givesValue) Route.SHOW_PRIVATE else Route.SAVE_PRIVATE
         }
+        val command = SpokenCommand.body(text)
         return when {
-            READ_PHRASES.any { " $it " in padded } && VideoCommand.permitsCapture(text) -> Route.READ_SCENE
+            history.matches(command) -> Route.HISTORY
+            SceneCommand.capture(command) != null -> Route.READ_SCENE
+            command.startsWith("remember ") && !any(QUESTION) -> Route.REMEMBER
             !asks && (any(KEEP) || KEEP_PHRASES.any { it in padded } || any(CORRECTION)) -> Route.REMEMBER
             !asks && (" i live " in padded || " i work " in padded || " i prefer " in padded || " i like " in padded) -> Route.REMEMBER
             asks && any(SAVED) && any(MINE) -> Route.HISTORY

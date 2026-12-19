@@ -218,15 +218,15 @@ internal fun CaptureReview(clip: Event, state: ScreenState, actions: ScreenActio
             }
         }
         FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ actions.pauseReview(); actions.decide(false) }) { Text("Discard") }
-            TextButton({ actions.pauseReview(); actions.decide(true) }) { Text("Keep only") }
+            TextButton({ actions.pauseReview(); actions.decide(clip.id, false) }) { Text("Discard") }
+            TextButton({ actions.pauseReview(); actions.decide(clip.id, true) }) { Text("Keep only") }
             if (!clip.isPrivate) Button({ actions.pauseReview(); editing = true }, contentPadding = PaddingValues(10.dp)) {
                 Text("Review list")
             }
         }
     }
     if (editing) ItemsEditor("", Personal.packing(state.events), { editing = false }, items.joinToString("\n"), true) {
-        actions.approveItems(it.map(Change::item))
+        actions.approveItems(clip.id, it.map(Change::item))
         openPacking()
     }
 }
