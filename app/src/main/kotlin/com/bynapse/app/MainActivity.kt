@@ -31,6 +31,9 @@ class MainActivity : ComponentActivity() {
     private var heard by mutableStateOf("")
     private var languages by mutableStateOf(emptyMap<String, String>())
     private var looking by mutableStateOf(false)
+    private var cameraMode by mutableStateOf("sign")
+    private var captureAt = 0L
+    private var scanText by mutableStateOf<String?>(null)
     private var lookLanguage = Language.ENGLISH
     private lateinit var eyes: Eyes
     private val askForMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -73,10 +76,14 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun ask(buddy: Buddy, text: String, askedAtMs: Long = SystemClock.elapsedRealtime()) =
-        buddy.ask(text, askedAtMs) { line -> if (line.reply?.route == Route.READ_SCENE) runOnUiThread { openCamera(Language.of(text)) } }
+    private fun ask(buddy: Buddy, text: String, askedAtMs: Long = SystemClock.elapsedRealtime(), source: String = "Typed") =
+        buddy.ask(text, askedAtMs, source) { line -> if (line.reply?.route == Route.READ_SCENE) runOnUiThread { openCamera(Language.of(text), line.reply.capture ?: "sign") } }
 
-    private fun openCamera(language: Language) {
+    private fun openCamera(language: Language, mode: String = "sign") {
+        if (listening) { ears.cancel(); listening = false }
+        heyBuddy.stop()
+        cameraMode = mode
+        captureAt = System.currentTimeMillis()
         lookLanguage = language
         askForCamera.launch(Manifest.permission.CAMERA)
     }
@@ -94,7 +101,7 @@ class MainActivity : ComponentActivity() {
             override fun onText(text: String) {
                 listening = false
                 heard = ""
-                ask(buddy, text, endedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime())
+                ask(buddy, text, endedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(), "Voice")
             }
             override fun onError(message: String) {
                 listening = false
@@ -132,18 +139,20 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(handsFree, onScreen, buddy.ready, listening, pending, speaking, looking) {
             if (handsFree && onScreen && buddy.ready && !listening && !pending && !speaking && !looking) heyBuddy.start() else heyBuddy.stop()
         }
-        LaunchedEffect(online, listening, pending, speaking, buddy.lines.size) {
-            if (online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
+        LaunchedEffect(online, listening, pending, speaking, buddy.lines.size, looking) {
+            if (!looking && online && !listening && !pending && !speaking && buddy.waitingQuestion != null) {
                 delay(700) // The network needs a moment after it reports ready.
                 buddy.answerWaiting()
             }
         }
         LaunchedEffect(wakes) {
-            if (wakes == 0 || listening) return@LaunchedEffect
+            if (wakes == 0 || listening || looking) return@LaunchedEffect
             ready.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
             delay(120) // Let the tone finish, so the recognizer does not hear it.
-            toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
+            if (!looking) toggleMic(buddy, if (hindi) "hi-IN" else "en-IN")
         }
+        val mode = cameraMode
+        val started = captureAt
         BynapseScreen(
             ScreenState(
                 ready = buddy.ready, status = buddy.status, online = online, busy = pending,
@@ -151,6 +160,7 @@ class MainActivity : ComponentActivity() {
                 handsFree = handsFree, handsFreeAvailable = wakeReady, languages = languages,
                 voices = buddy.offlineVoices().mapValues { it.value.size },
                 lines = buddy.lines.toList(), spentInr = buddy.spentInr, cloudLog = buddy.cloudLog,
+                events = buddy.events, cameraMode = mode, scanText = scanText,
                 facts = buddy.facts, looking = looking, reading = reading,
             ),
             ScreenActions(
@@ -168,6 +178,12 @@ class MainActivity : ComponentActivity() {
                     handsFree = it
                     if (it && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askForMic.launch(Manifest.permission.RECORD_AUDIO)
                 },
+                scan = { openCamera(Language.ENGLISH, "scan") },
+                dismissScan = { scanText = null },
+                change = { changes, source -> buddy.change(changes, source, if (source == "OCR") scanText else null) },
+                editEvent = buddy::editEvent, deleteEvents = buddy::deleteEvents,
+                capture = { openCamera(Language.ENGLISH, it) },
+                saveMedia = { media, labels, text -> buddy.saveMedia(mode, started, media, labels, text) },
                 forget = { buddy.forget(it) },
                 camera = { openCamera(if (hindi) Language.HINDI else Language.ENGLISH) },
                 openPreview = { eyes.open(this, it) }, releasePreview = eyes::close,
@@ -178,7 +194,11 @@ class MainActivity : ComponentActivity() {
                         reading = false
                         if (looking) {
                             looking = false
-                            buddy.readScene(look, lookLanguage)
+                            if (mode == "scan" && look is com.bynapse.core.Look.Text) {
+                                if (look.scene.looksPrivate) android.widget.Toast.makeText(this,
+                                    "Private text found. Scan only the packing items.", android.widget.Toast.LENGTH_LONG).show()
+                                else scanText = look.scene.forPhoneOnly()
+                            } else buddy.readScene(look, lookLanguage)
                         }
                     }
                 },

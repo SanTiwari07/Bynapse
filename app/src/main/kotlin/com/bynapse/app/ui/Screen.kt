@@ -25,6 +25,9 @@ import com.bynapse.app.Line
 import com.bynapse.app.R
 import com.bynapse.core.CloudLogEntry
 import com.bynapse.core.Fact
+import com.bynapse.core.Event
+import com.bynapse.core.Change
+import com.bynapse.app.Capture
 import java.util.Locale
 
 data class ScreenState(
@@ -35,6 +38,8 @@ data class ScreenState(
     val languages: Map<String, String> = emptyMap(), val voices: Map<String, Int> = emptyMap(),
     val lines: List<Line> = emptyList(), val spentInr: Double = 0.0,
     val cloudLog: List<CloudLogEntry> = emptyList(), val facts: List<Fact> = emptyList(),
+    val events: List<Event> = emptyList(), val scanText: String? = null,
+    val cameraMode: String = "sign",
     val looking: Boolean = false, val reading: Boolean = false,
 ) {
     val canAsk get() = ready && !busy && !listening
@@ -45,6 +50,12 @@ data class ScreenActions(
     val setHindi: (Boolean) -> Unit, val setHandsFree: (Boolean) -> Unit,
     val forget: (Int) -> Unit, val camera: () -> Unit,
     val openPreview: (PreviewView) -> Unit, val releasePreview: () -> Unit,
+    val scan: () -> Unit = {}, val dismissScan: () -> Unit = {},
+    val change: (List<Change>, String) -> Unit = { _, _ -> },
+    val editEvent: (Event, String) -> Unit = { _, _ -> },
+    val deleteEvents: (Set<String>) -> Unit = {},
+    val capture: (String) -> Unit = {},
+    val saveMedia: (String, List<String>, String) -> Unit = { _, _, _ -> },
     val closeCamera: () -> Unit, val read: () -> Unit,
 )
 
@@ -62,6 +73,9 @@ private val Colors = darkColorScheme(
 )
 
 internal enum class Mark(val path: String) {
+    Pack("M5 6h14q2 0 2 2v11H3V8q0-2 2-2ZM9 6V3h6v3M8 12l3 3 5-5"),
+    Video("M3 6h12v12H3ZM15 10l6-4v12l-6-4"),
+    Bookmark("M6 3h12v18l-6-4-6 4Z"),
     Home("M3 10L12 3L21 10V21H15V14H9V21H3Z"),
     Chat("M3 5Q3 3 5 3H19Q21 3 21 5V15Q21 17 19 17H10L4 21V17H3ZM8 9H16M8 13H13"),
     Talk("M3 10v4M7.5 6v12M12 2v20M16.5 8v8M21 10v4"),
@@ -105,7 +119,7 @@ internal fun Modifier.tile(radius: Dp = 20.dp): Modifier {
 }
 
 private enum class Page(val title: String, val mark: Mark) {
-    Home("Home", Mark.Home), Chat("Chat", Mark.Chat), Log("Cloud log", Mark.Cloud), History("History", Mark.History)
+    Home("Home", Mark.Home), Chat("Chat", Mark.Chat), Log("Cloud log", Mark.Cloud), History("History", Mark.History), Packing("Packing", Mark.Pack)
 }
 
 @Composable
@@ -129,6 +143,12 @@ fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
             Column(Modifier.background(Brush.verticalGradient(
                 0f to Color(0xFF302B50), .27f to Navy
             )).safeDrawingPadding().imePadding()) {
+                val openPacking = { page = Page.Packing; typing = false }
+                if (state.scanText != null) ScanReview(state, actions)
+                if (state.looking && state.cameraMode in setOf("photo", "video")) {
+                    Capture(state.cameraMode == "video", actions.closeCamera, actions.saveMedia)
+                    return@Column
+                }
                 if (state.looking) {
                     Camera(state, actions)
                     return@Column
@@ -136,14 +156,15 @@ fun BynapseScreen(state: ScreenState, actions: ScreenActions) {
                 if (!typing) Header(state, page) { actions.newChat(); page = Page.Home }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (page) {
-                        Page.Home -> Home(state, actions) { page = Page.Chat; typing = true }
-                        Page.Chat -> Chat(state, actions, typing) { typing = it }
+                        Page.Home -> Home(state, actions, openPacking) { page = Page.Chat; typing = true }
+                        Page.Chat -> Chat(state, actions, typing, openPacking) { typing = it }
                         Page.Log -> CloudLog(state)
-                        Page.History -> History(state.facts, actions.forget)
+                        Page.History -> Timeline(state, actions, openPacking)
+                        Page.Packing -> Packing(state, actions)
                     }
                 }
                 if (!typing) Navigation(page, { page = it }, state.ready, {
-                    if (page != Page.Chat) page = Page.Home
+                    if (page != Page.Chat && page != Page.Packing) page = Page.Home
                     actions.talk()
                 }, phase(state).let { it.title + ". " + it.hint })
             }
@@ -157,7 +178,7 @@ private fun Navigation(page: Page, select: (Page) -> Unit, ready: Boolean, talk:
         contentAlignment = Alignment.TopCenter) {
         Row(Modifier.padding(top = 12.dp).fillMaxWidth().tile(36.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            for (item in Page.entries) {
+            for (item in Page.entries.filterNot { it == Page.Packing }) {
                 if (item == Page.Log) Spacer(Modifier.width(60.dp))
                 val tint = if (item == page) Cyan else Muted
                 Column(Modifier.weight(1f).clickable(role = Role.Tab) { select(item) }
@@ -224,13 +245,13 @@ internal fun Meter(state: ScreenState) {
 @Composable
 private fun ColumnScope.Camera(state: ScreenState, actions: ScreenActions) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Read a sign", Modifier.weight(1f).padding(start = 20.dp), style = MaterialTheme.typography.titleLarge)
+        Text(if (state.cameraMode == "scan") "Scan packing list" else "Read a sign", Modifier.weight(1f).padding(start = 20.dp), style = MaterialTheme.typography.titleLarge)
         Tool(Mark.Close, "Close camera", click = actions.closeCamera)
     }
     DisposableEffect(Unit) { onDispose(actions.releasePreview) }
     AndroidView({ PreviewView(it).also(actions.openPreview) }, Modifier.fillMaxWidth().weight(1f))
     Button(actions.read, Modifier.padding(16.dp).fillMaxWidth().heightIn(min = 58.dp), enabled = !state.reading,
         colors = ButtonDefaults.buttonColors(disabledContainerColor = Panel, disabledContentColor = Ice)) {
-        Text(if (state.reading) "Reading…" else "Read this", fontSize = 19.sp)
+        Text(if (state.reading) "Reading…" else if (state.cameraMode == "scan") "Review items" else "Read this", fontSize = 19.sp)
     }
 }
