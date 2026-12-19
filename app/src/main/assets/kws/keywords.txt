@@ -1,5 +1,12 @@
-▁HE Y ▁BU D D Y :2.0 #0.22 @hey_buddy
-▁HE Y ▁BO D Y :1.4 #0.30 @hey_body
-▁HI ▁BU D D Y :1.6 #0.28 @hi_buddy
-▁HE Y ▁BA DI :1.4 #0.30 @hey_badi
-▁HE Y ▁BU DI :1.5 #0.28 @hey_budi
+▁HE Y ▁BU D D Y :3.2 #0.08 @hey_buddy
+▁HE Y B O D Y :3.0 #0.10 @heybody
+▁HE Y B U D D Y :3.2 #0.08 @heybuddy
+▁HE ▁BU D D Y :3.0 #0.10 @he_buddy
+▁HE B O D Y :2.8 #0.12 @hebody
+▁HE Y ▁BA D D Y :3.0 #0.10 @hey_baddy
+▁HE Y ▁BO D Y :2.6 #0.14 @hey_body
+▁HE Y ▁BA DI :3.0 #0.10 @hey_badi
+▁HE Y ▁BU DI :3.0 #0.10 @hey_budi
+▁HE Y B U DI :3.0 #0.10 @heybudi
+▁HI ▁BU D D Y :3.0 #0.10 @hi_buddy
+▁HA Y ▁BU D D Y :3.0 #0.10 @hay_buddy

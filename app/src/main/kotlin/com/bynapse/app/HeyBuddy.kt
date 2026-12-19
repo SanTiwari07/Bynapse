@@ -150,6 +150,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
             var wakeDetected = false
             val shortBuf = ShortArray(CHUNK_SAMPLES)
             val floatBuf = FloatArray(CHUNK_SAMPLES)
+            val agc = SlowAgc()
             var stream: OnlineStream? = null
             try {
                 stream = synchronized(nativeLock) { spotter?.createStream() } ?: return@thread
@@ -171,6 +172,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                         if (a > peak) peak = a
                         floatBuf[i] = s * PCM_SCALE
                     }
+                    agc.processInPlace(floatBuf, read)
                     val samples = if (read == floatBuf.size) floatBuf else floatBuf.copyOf(read)
                     val hit = synchronized(nativeLock) {
                         val kws = spotter ?: return@synchronized null
@@ -185,6 +187,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                     if (peak < SILENCE_PEAK) {
                         if (++silentChunks == SILENCE_RESET_CHUNKS) {
                             synchronized(nativeLock) { spotter?.reset(stream) }
+                            agc.reset()
                             silentChunks = 0
                         }
                     } else {
@@ -270,6 +273,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
         if (!awaitReady()) return emptyList()
         val hits = mutableListOf<Detection>()
         val floatBuf = FloatArray(CHUNK_SAMPLES)
+        val agc = SlowAgc()
         synchronized(nativeLock) {
             val kws = spotter ?: return emptyList()
             val stream = kws.createStream()
@@ -279,6 +283,7 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
                 while (offset < pcm16Le.size) {
                     val count = minOf(CHUNK_SAMPLES, pcm16Le.size - offset)
                     for (i in 0 until count) floatBuf[i] = pcm16Le[offset + i] * PCM_SCALE
+                    agc.processInPlace(floatBuf, count)
                     val samples = if (count == floatBuf.size) floatBuf else floatBuf.copyOf(count)
                     val t0 = SystemClock.elapsedRealtimeNanos()
                     val hit = processChunk(kws, stream, samples)
@@ -323,6 +328,36 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
         }
     }
 
+    private class SlowAgc(
+        private val targetPeak: Float = AGC_TARGET_PEAK,
+        private val maxGain: Float = AGC_MAX_GAIN,
+    ) {
+        private var env = 0.05f
+        private var gain = 1.0f
+
+        fun reset() {
+            env = 0.05f
+            gain = 1.0f
+        }
+
+        fun processInPlace(samples: FloatArray, count: Int) {
+            var pk = 0f
+            for (i in 0 until count) {
+                val a = abs(samples[i])
+                if (a > pk) pk = a
+            }
+            env = if (pk > env) 0.6f * pk + 0.4f * env else 0.08f * pk + 0.92f * env
+            val desired = if (env > 0.004f) (targetPeak / env).coerceIn(1.0f, maxGain) else 1.0f
+            gain = 0.25f * desired + 0.75f * gain
+            val effGain = if (pk > 1e-6f) minOf(gain, 0.95f / pk) else gain
+            if (effGain != 1.0f) {
+                for (i in 0 until count) {
+                    samples[i] = (samples[i] * effGain).coerceIn(-0.98f, 0.98f)
+                }
+            }
+        }
+    }
+
     private companion object {
         const val ASSET_DIR = "kws"
         const val SAMPLE_RATE = 16_000
@@ -330,6 +365,8 @@ class HeyBuddy(context: Context, private val onWake: () -> Unit) {
         const val PCM_SCALE = 1f / 32768f
         const val SILENCE_PEAK = 200
         const val SILENCE_RESET_CHUNKS = 80 // 8 s of silence
+        const val AGC_TARGET_PEAK = 0.30f
+        const val AGC_MAX_GAIN = 8.0f
         const val KEYWORDS_SCORE = 1.5f
         const val KEYWORDS_THRESHOLD = 0.25f
     }
