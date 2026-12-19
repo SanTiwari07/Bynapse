@@ -42,8 +42,8 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     val transports: Map<CloudKind, CloudTransport> = buildMap {
         if (BuildConfig.GEMINI_API_KEY.isNotEmpty()) {
-            put(CloudKind.LIVE, CloudTransport { unlessRefused { live(it) } })
-            put(CloudKind.TEXT, CloudTransport { unlessRefused { text(it) } })
+            put(CloudKind.LIVE, CloudTransport { unlessRefused(CloudKind.LIVE) { live(it) } })
+            put(CloudKind.TEXT, CloudTransport { unlessRefused(CloudKind.TEXT) { text(it) } })
         }
         val free = FreeSources { call(Request.Builder().url(it).build()) }
         put(CloudKind.SEARCH, CloudTransport { request ->
@@ -92,6 +92,13 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     private fun serper(request: CloudRequest): CloudReply {
         val body = JSONObject().put("q", request.text.value).put("gl", "in").put("num", 4).toString()
+        if (NEARBY.containsMatchIn(request.text.value)) {
+            val places = JSONObject(post("https://google.serper.dev/places", "X-API-KEY", BuildConfig.SERPER_API_KEY, body)).optJSONArray("places")
+            val lines = (0 until minOf(places?.length() ?: 0, 4)).map { places!!.getJSONObject(it) }.map {
+                "${it.optString("title")}, ${it.optString("category")}, rated ${it.optString("rating", "unknown")}, ${it.optString("address")}".take(220)
+            }
+            return CloudReply(lines.joinToString("\n").ifEmpty { "No results found." }, searchInr, "Serper places")
+        }
         val root = JSONObject(post("https://google.serper.dev/search", "X-API-KEY", BuildConfig.SERPER_API_KEY, body))
         val quick = root.optJSONObject("answerBox")?.let { it.optString("answer").ifEmpty { it.optString("snippet") } }.orEmpty()
         val found = results(root.optJSONArray("organic"), "snippet", "Serper")
@@ -144,7 +151,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
     /** Opens the live voice connection while the user is still talking, which saves about half a second. */
     @Synchronized
     fun warmUp() {
-        if (BuildConfig.GEMINI_API_KEY.isEmpty() || System.currentTimeMillis() < refusedUntil) return
+        if (BuildConfig.GEMINI_API_KEY.isEmpty() || isRefused(CloudKind.LIVE)) return
         val old = warm
         if (old != null && !old.ended && System.currentTimeMillis() - old.openedAt < WARM_MS) return
         old?.close()
@@ -167,12 +174,15 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
     }
 
     /** After a refusal, such as a used-up quota, stop asking for a while instead of slowing every answer down. */
-    @Volatile private var refusedUntil = 0L
+    private val refusedUntil = java.util.concurrent.ConcurrentHashMap<CloudKind, Long>()
 
-    private fun <T> unlessRefused(send: () -> T): T {
-        if (System.currentTimeMillis() < refusedUntil) throw NotSentException("the cloud model refused a call recently")
+    private fun isRefused(kind: CloudKind) = System.currentTimeMillis() < (refusedUntil[kind] ?: 0L)
+
+    /** Each model has its own quota, so the text model can still answer when the live voice has run out. */
+    private fun <T> unlessRefused(kind: CloudKind, send: () -> T): T {
+        if (isRefused(kind)) throw NotSentException("the cloud model refused a call recently")
         return try { send() } catch (e: RefusedException) {
-            refusedUntil = System.currentTimeMillis() + REFUSED_MS
+            refusedUntil[kind] = System.currentTimeMillis() + REFUSED_MS
             throw e
         }
     }
@@ -250,6 +260,7 @@ class Cloud(private val onFirstSound: () -> Unit, private val onSpeaking: (Boole
 
     private companion object {
         const val LIVE_URL = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        val NEARBY = Regex("""\b(?:near|nearby|restaurants?|cafes?|lunch|dinner|paas)\b|पास|रेस्टोरेंट|कैफे""", RegexOption.IGNORE_CASE)
         const val WARM_MS = 45_000L
         const val REFUSED_MS = 60_000L
         const val STALLED_MS = 1_500L
