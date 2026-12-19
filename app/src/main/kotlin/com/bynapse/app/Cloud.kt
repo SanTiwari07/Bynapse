@@ -37,6 +37,7 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
     @Volatile private var player: PcmPlayer? = null
     @Volatile private var stopped = false
     @Volatile private var answer: CompletableFuture<CloudReply>? = null
+    @Volatile private var opening: LiveSession? = null
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).followRedirects(false).build()
@@ -72,6 +73,7 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
     fun hush() {
         stopped = true
         player?.hush()
+        opening?.cancel()
         answer?.completeExceptionally(IOException("stopped by the user"))
         // Search, text and WebSocket setup can all be in flight before a player exists.
         // This client belongs exclusively to this Buddy's single, serial worker.
@@ -131,6 +133,10 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
 
         fun send(text: String) = socket.send(text)
         fun close() { socket.close(1000, null) }
+        fun cancel() {
+            ready.completeExceptionally(IOException("setup cancelled"))
+            socket.cancel()
+        }
 
         override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send(GeminiLive.setup(LIVE_VOICE)) }
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
@@ -181,23 +187,35 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
     private fun live(request: CloudRequest): CloudReply {
         stopped = false
         val session = LiveSession()
-        try { session.ready.get(NO_ANSWER_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {
-            session.close()
+        opening = session
+        try {
+            if (stopped) session.cancel()
+            session.ready.get(NO_ANSWER_MS, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            session.cancel()
             val refusal = e.cause as? RefusedException
             if (refusal != null) throw RefusedException(refusal.message.orEmpty(), payloadSent = false)
             throw NotSentException("live voice did not connect", e)
+        } finally {
+            opening = null
+        }
+        val sound = try {
+            PcmPlayer(onFirstSound, onSpeaking).also { player = it }
+        } catch (e: Exception) {
+            session.cancel()
+            throw NotSentException("live audio unavailable", e)
         }
         val done = CompletableFuture<CloudReply>().also { answer = it }
-        val sound = PcmPlayer(onFirstSound, onSpeaking).also { player = it }
         val transcript = StringBuilder()
         var inputTokens: Int? = null
         var thinkingTokens: Int? = null
-        val lastMessage = AtomicLong(System.currentTimeMillis())
+        val started = System.nanoTime()
+        val lastMessage = AtomicLong(started)
 
         session.onEnd = { done.completeExceptionally(it) }
         session.onMessage = onMessage@{ message ->
             if (done.isDone || stopped) return@onMessage
-            lastMessage.set(System.currentTimeMillis())
+            lastMessage.set(System.nanoTime())
             message.optJSONObject("usageMetadata")?.let {
                 inputTokens = it.optInt("promptTokenCount").takeIf { count -> count > 0 } ?: inputTokens
                 thinkingTokens = it.optInt("thoughtsTokenCount").takeIf { count -> count > 0 } ?: thinkingTokens
@@ -222,7 +240,13 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
             } catch (e: TimeoutException) {
                 // In a tunnel a socket often goes quiet instead of failing.
                 val limit = if (sound.seconds > 0) STALLED_MS else NO_ANSWER_MS
-                if (System.currentTimeMillis() - lastMessage.get() > limit) throw ExecutionException(IOException("no answer"))
+                // Metadata and heartbeats must not keep a silent session open indefinitely.
+                val now = System.nanoTime()
+                val elapsed = TimeUnit.NANOSECONDS.toMillis(now - started)
+                val maximum = NO_ANSWER_MS + (GeminiLive.MAX_SECONDS * 1000).toLong() + STALLED_MS
+                if (TimeUnit.NANOSECONDS.toMillis(now - lastMessage.get()) > limit ||
+                    elapsed > maximum || (sound.seconds == 0.0 && elapsed > NO_ANSWER_MS))
+                    throw ExecutionException(IOException("no answer"))
             }
         } catch (e: ExecutionException) {
             // Let the words that did arrive play out, then the phone says the rest.
@@ -233,6 +257,7 @@ class Cloud(context: Context, private val onFirstSound: () -> Unit, private val 
             sound.hush()
             throw e
         } finally {
+            answer = null
             sound.finish()
             session.close()
         }

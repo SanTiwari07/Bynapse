@@ -160,57 +160,73 @@ private class Detector(context: Context) : AutoCloseable {
 
 internal data class VisualResult(val id: String, val labels: List<String>, val text: String)
 
+private fun labelsFor(detected: List<Map<String, Float>>): List<String> {
+    // A low confidence guess on just one video frame is often motion noise.
+    // Keep strong, fleeting observations and any weaker ones seen twice.
+    val appearances = detected.flatMap { it.keys }.groupingBy { it }.eachCount()
+    return visualLabels(detected.map { frame ->
+        frame.filter { (name, score) ->
+            detected.size < 3 || score >= .55f || appearances.getValue(name) >= 2
+        }.keys.toList()
+    })
+}
+
 private fun detectItems(context: Context, frames: List<Bitmap>): List<String> =
     Detector(context).use { detector ->
-        // Bound the extra passes on a long clip to its start, middle and end.
-        val detected = frames.mapIndexed { index, frame ->
+        labelsFor(frames.mapIndexed { index, frame ->
             detector.detect(frame, index == 0 || index == frames.size / 2 || index == frames.lastIndex)
-        }
-        // A low confidence guess on just one video frame is often motion noise.
-        // Keep strong, fleeting observations and any weaker ones seen twice.
-        val appearances = detected.flatMap { it.keys }.groupingBy { it }.eachCount()
-        visualLabels(detected.map { frame ->
-            frame.filter { (name, score) ->
-                frames.size < 3 || score >= .55f || appearances.getValue(name) >= 2
-            }.keys.toList()
         })
     }
 
 // Screen recordings stay private. Only run the local object detector on an explicit
 // request. Do not OCR screen contents or send any pixels to a model service.
 internal fun screenItems(context: Context, recording: ParcelFileDescriptor): List<String> {
-    val frames = videoFrames(recording, screen = true)
-    return detectItems(context, frames)
+    // On a 30-second clip, ten equally spaced frames could miss a whole screen
+    // shown for two seconds. Decode at least once per second and retain only
+    // the scores, not thirty full bitmaps alongside the model and MP4.
+    val detected = mutableListOf<Map<String, Float>>()
+    Detector(context).use { detector ->
+        videoFrames(recording, screen = true) { frame, index, count ->
+            try {
+                detected += detector.detect(frame, index == 0 || index == count / 2 || index == count - 1)
+            } finally {
+                frame.recycle()
+            }
+        }
+    }
+    return labelsFor(detected)
 }
 
 internal fun rememberVideo(context: Context, recording: ParcelFileDescriptor): VisualResult {
-    val samples = videoFrames(recording, screen = false)
+    val samples = mutableListOf<Bitmap>()
+    videoFrames(recording, screen = false) { frame, _, _ -> samples += frame }
     Os.lseek(recording.fileDescriptor, 0, OsConstants.SEEK_SET)
     val bytes = ParcelFileDescriptor.AutoCloseInputStream(recording.dup()).use { it.readBytes() }
     return saveVisual(context, bytes, samples.first(), samples)
 }
 
-private fun videoFrames(recording: ParcelFileDescriptor, screen: Boolean): List<Bitmap> {
-    val samples = mutableListOf<Bitmap>()
+private fun videoFrames(recording: ParcelFileDescriptor, screen: Boolean, accept: (Bitmap, Int, Int) -> Unit) {
+    var sampled = false
     var cover: Bitmap? = null
     MediaMetadataRetriever().use { decoder ->
         decoder.setDataSource(recording.fileDescriptor)
         val ms = requireNotNull(decoder.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
         // Retry nearby if the middle of a segment is dark or motion-blurred.
-        val segments = ((ms + 999) / 1000).coerceIn(3, 10).toInt()
+        val segments = ((ms + 999) / 1000).coerceIn(3L, if (screen) 30L else 10L).toInt()
         for (segment in 0 until segments) {
             for (offset in listOf(50, 22, 78)) {
                 val timeUs = ms * 10 * (segment * 100 + offset) / segments
                 val frame = decoder.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960) ?: continue
-                if (cover == null) cover = frame
+                if (!screen && cover == null) cover = frame
                 if (screen || frame.clearFrame()) {
-                    samples += frame
+                    accept(frame, segment, segments)
+                    sampled = true
                     break
                 }
             }
         }
     }
-    return samples.ifEmpty { listOf(requireNotNull(cover)) }
+    if (!sampled) accept(requireNotNull(cover), 0, 1)
 }
 
 internal fun rememberPhoto(context: Context, frame: Bitmap): VisualResult =
