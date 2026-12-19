@@ -42,6 +42,7 @@ class DemoActivity : ComponentActivity() {
                 buddy.hush()
                 Thread.sleep(LISTENING_MS)
             }
+            buddy.cloudLog.forEach { log("CLOUD ${it.kind} ₹%.3f ${it.latencyMs}ms ${it.modelVersion} ${it.outcome} SENT: ${it.payloadSent}".format(it.costInr)) }
             log("₹%.3f, %d cloud calls. DONE".format(buddy.spentInr, buddy.cloudLog.size))
         }
     }
