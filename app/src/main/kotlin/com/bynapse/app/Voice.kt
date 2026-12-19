@@ -6,6 +6,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
@@ -23,6 +25,7 @@ import java.util.concurrent.Executors
  */
 class Ears(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
+    private val main = Handler(Looper.getMainLooper())
 
     interface Listener {
         fun onPartial(text: String)
@@ -33,46 +36,71 @@ class Ears(private val context: Context) {
 
     val available: Boolean get() = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
-    /** [recording] replaces the microphone with 16 kHz mono PCM, for repeatable tests. */
-    fun listen(languageTag: String, recording: ParcelFileDescriptor? = null, listener: Listener) {
-        stop()
+    /**
+     * [hints] are words the user is likely to say, such as names from memory. They go only to the on-device recognizer.
+     * [recording] replaces the microphone with 16 kHz mono PCM, for repeatable tests.
+     */
+    fun listen(languageTag: String, hints: List<String> = emptyList(), recording: ParcelFileDescriptor? = null, listener: Listener) {
         if (!available) return listener.onError("This phone has no on-device speech recognition")
-        recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onPartialResults(results: Bundle) { text(results)?.let(listener::onPartial) }
-                override fun onEndOfSpeech() = listener.onEndOfSpeech()
-                override fun onResults(results: Bundle) {
-                    text(results)?.let(listener::onText) ?: listener.onError("I didn't catch that")
-                }
-                override fun onError(error: Int) = listener.onError(
-                    when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't catch that"
-                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
-                            "The offline $languageTag speech pack is not installed"
-                        else -> "Speech error $error"
-                    },
-                )
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
-            startListening(intent(languageTag).apply {
-                if (recording != null) {
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, recording)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
-                }
-            })
+        val request = intent(languageTag)
+        if (hints.isNotEmpty()) request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(hints))
+        if (recording != null) {
+            request.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, recording)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
         }
+        val engine = recognizer ?: SpeechRecognizer.createOnDeviceSpeechRecognizer(context).also { recognizer = it }
+        engine.cancel()
+        engine.setRecognitionListener(object : RecognitionListener {
+            // Some phones send the finished words as "partial" results and then an empty final one.
+            private val finished = StringBuilder()
+            private var current = ""
+            private var answered = false
+            private fun heard() = "$finished $current".trim()
+
+            private fun answer(text: String) {
+                if (answered) return
+                answered = true
+                if (text.isNotEmpty()) listener.onText(text) else listener.onError(NOT_HEARD)
+            }
+
+            override fun onPartialResults(results: Bundle) {
+                val text = text(results) ?: return
+                if (results.getBoolean("final_result")) { finished.append(' ').append(text); current = "" } else current = text
+                listener.onPartial(heard())
+            }
+            override fun onEndOfSpeech() {
+                listener.onEndOfSpeech()
+                // The final result takes about a second more and rarely changes the words already heard.
+                main.postDelayed({ if (!answered && heard().isNotEmpty()) { answer(heard()); engine.cancel() } }, SETTLE_MS)
+            }
+            override fun onResults(results: Bundle) = answer(text(results) ?: heard())
+            override fun onError(error: Int) = if (answered) Unit else when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> answer(heard())
+                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+                    listener.onError("The offline $languageTag speech pack is not installed")
+                SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
+                    close()
+                    listener.onError("The speech service restarted. Please try again")
+                }
+                else -> listener.onError("Speech error $error")
+            }
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        engine.startListening(request)
     }
 
     /** The user finished speaking. */
     fun finish() { recognizer?.stopListening() }
 
-    fun stop() {
+    fun cancel() { recognizer?.cancel() }
+
+    fun close() {
         recognizer?.destroy()
         recognizer = null
     }
@@ -84,7 +112,10 @@ class Ears(private val context: Context) {
         val found = mutableMapOf<String, String>()
         fun report(tag: String, state: String) {
             found[tag] = state
-            if (found.size == tags.size) onResult(found)
+            if (found.size == tags.size) {
+                checker.destroy()
+                onResult(found)
+            }
         }
         for (tag in tags) checker.checkRecognitionSupport(intent(tag), context.mainExecutor, object : RecognitionSupportCallback {
             override fun onSupportResult(support: RecognitionSupport) = report(tag, when (tag) {
@@ -104,6 +135,11 @@ class Ears(private val context: Context) {
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+
+    private companion object {
+        const val NOT_HEARD = "I didn't catch that"
+        const val SETTLE_MS = 250L
+    }
 }
 
 /** Text to speech using only voices that are installed on the phone. */

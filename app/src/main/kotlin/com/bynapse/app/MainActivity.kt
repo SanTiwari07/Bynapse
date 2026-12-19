@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        ears.stop()
+        ears.close()
         super.onDestroy()
     }
 
@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
         heard = ""
         listening = true
         var endedAt = 0L
-        ears.listen(tag, listener = object : Ears.Listener {
+        ears.listen(tag, buddy.hints(), listener = object : Ears.Listener {
             override fun onPartial(text: String) { heard = text }
             override fun onEndOfSpeech() { endedAt = SystemClock.elapsedRealtime() }
             override fun onText(text: String) {

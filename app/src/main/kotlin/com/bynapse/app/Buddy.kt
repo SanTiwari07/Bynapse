@@ -156,6 +156,10 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
         cloud.hush()
     }
 
+    /** Names and places the user has mentioned, so the offline recognizer spells them right. */
+    fun hints(): List<String> = COMMON_HINTS + facts.filterNot { it.isPrivate }
+        .flatMap { fact -> Regex("""\p{Lu}\p{L}{2,}""").findAll(fact.text).map { it.value } }.distinct().take(40)
+
     fun offlineVoices() = mouth.offlineVoices()
 
     fun isOnline(): Boolean {
@@ -165,4 +169,8 @@ class Buddy(private val context: Context, memoryName: String = "memory.enc") {
 
     private fun firstSound() { if (firstSoundAt == 0L) firstSoundAt = SystemClock.elapsedRealtime() }
 
+
+    private companion object {
+        val COMMON_HINTS = listOf("Buddy", "PIN", "OTP", "Indiranagar", "Koramangala", "Halasuru", "Namma Metro", "Bengaluru", "Lenskart")
+    }
 }
