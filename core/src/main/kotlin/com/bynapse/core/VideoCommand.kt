@@ -4,7 +4,7 @@ package com.bynapse.core
 object VideoCommand {
     const val DEFAULT = 10
     const val MAX = 30
-    private val plain = Regex("record (?:a )?video|remember what (?:i am|i'm) showing you|video record karo|वीडियो रिकॉर्ड करो")
+    private val plain = Regex("""(?:^|\b)(?:record (?:a |the |this |one |ek )?(?:short )?(?:video|clip)|start (?:a )?(?:video|recording)|take (?:a )?video|make (?:a )?video|remember what (?:i am|i'm) showing you|video (?:record|bana|le|shuru) ?(?:karo|kar|lo|do)?|recording (?:shuru|start) karo|वीडियो (?:रिकॉर्ड|बनाओ)|रिकॉर्ड करो)\b""")
     private const val TIME = """([\p{L}\p{M}\d]+(?: [\p{L}\p{M}]+)?)[ -]?(?:seconds?|secs?|s|सेकंड|सेकेंड)"""
     private val duration = listOf(
         Regex("record(?: a video| video)?(?: for)? $TIME"),
@@ -17,8 +17,8 @@ object VideoCommand {
     fun seconds(command: String): Int? {
         val q = SpokenDigits.normalize(command).trim(' ', '?', '.', '!', '।')
             .removePrefix("hey buddy").trimStart(' ', ',').removePrefix("please ")
-        if (plain.matches(q)) return DEFAULT
-        val number = duration.firstNotNullOfOrNull { it.matchEntire(q)?.groupValues?.get(1) }
+        val number = duration.firstNotNullOfOrNull { it.find(q)?.groupValues?.get(1) }
+            ?: if (plain.containsMatchIn(q) || q == "record") return DEFAULT else null
             ?: return if (q.startsWith("record for ") || q.startsWith("record a video for ")) 0 else null
         return when (number) {
             "दस", "das" -> 10

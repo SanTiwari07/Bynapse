@@ -30,6 +30,13 @@ class JournalTest {
         }
         assertNull(ask("Record for 50 seconds").capture)
         assertNull(ask("What did I record today?").capture)
+        for (text in listOf("Hey Buddy can you record a video", "Start recording", "Can you record a video for 8 seconds please"))
+            assertEquals(text, "video", ask(text).capture)
+        for (text in listOf("Hey Buddy, can you click the photo and see what item is in front of me?",
+                "Take a picture", "What can you see?", "Photo khicho"))
+            assertEquals(text, "photo", ask(text).capture)
+        assertNull(ask("What was in my last photo?").capture)
+        assertNull(ask("Did you see my laptop in the video?").capture)
         assertEquals(true, VideoCommand.decision("Yes, keep it"))
         assertEquals(false, VideoCommand.decision("Discard"))
         assertNull(VideoCommand.decision("Did I keep it?"))

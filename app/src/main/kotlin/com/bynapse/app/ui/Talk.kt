@@ -94,23 +94,11 @@ internal fun Home(s: ScreenState, a: ScreenActions, openPacking: () -> Unit, typ
                 if (hint.isNotBlank()) Text(hint, color = Muted, textAlign = TextAlign.Center)
                 if (s.heard.isNotBlank()) Transcript(s)
             }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((icon, title) in listOf(Mark.Bookmark to "Remember", Mark.Pack to "Packing",
-                    Mark.Camera to "Photo", Mark.Video to "Record")) {
-                    Column(Modifier.weight(1f).tile(16.dp).clickable(enabled = s.canAsk, role = Role.Button) {
-                        when (icon) {
-                            Mark.Pack -> openPacking()
-                            Mark.Bookmark -> note = true
-                            Mark.Camera -> a.capture("photo", 0)
-                            else -> record = true
-                        }
-                    }.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Glyph(icon, if (s.canAsk) Cyan else Muted, 21.dp)
-                        Text(title, Modifier.padding(top = 4.dp), fontSize = 12.sp, lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-                    }
-                }
-            }
+            // Everything is spoken: no separate buttons for remember, packing, photo or recording.
+            Text(if (s.hindi) "बोलिए: “मेरी चाबी दराज़ में है” · “पैकिंग में क्या बाकी है?” · “फोटो लो” · “10 सेकंड का वीडियो रिकॉर्ड करो”"
+                else "Just say: “Remember my keys are in the drawer” · “What's left to pack?” · “Take a photo, what's in front of me?” · “Record for 10 seconds”",
+                Modifier.fillMaxWidth().padding(top = 8.dp), color = Muted, fontSize = 13.sp, lineHeight = 19.sp,
+                textAlign = TextAlign.Center)
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for ((mark, name) in listOf(Mark.Camera to "Read a sign", Mark.Keys to "Keyboard")) {
                     Row(Modifier.weight(1f).clip(CircleShape)

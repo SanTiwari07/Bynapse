@@ -45,7 +45,7 @@ internal class Recall(private val memory: Memory) {
             if (seconds == 0) return reply("Choose a duration from 1 to ${VideoCommand.MAX} seconds.")
             return Reply("Recording for $seconds seconds.", Route.READ_SCENE, false, capture = "video", seconds = seconds)
         }
-        if (takePhoto.matches(q)) return Reply("Opening the camera.", Route.READ_SCENE, false, capture = "photo")
+        if (takePhoto.containsMatchIn(q.removePrefix("hey buddy").trimStart(' ', ','))) return Reply("Opening the camera.", Route.READ_SCENE, false, capture = "photo")
 
         val days = SpokenDate.past(q, memory.today())
         val dated = events.filter { days == null || it.date(memory.zone) in days }
@@ -125,7 +125,7 @@ internal class Recall(private val memory: Memory) {
         private val possessive = Regex("""(?:^| )(?:my|our|mera|meri|mere|मेरा|मेरी|मेरे) """)
         private val pointer = Regex("""\b(?:that|it|those|these|them|this|there|the same)\b""")
         private val follow = Regex("how do you know(?: that)?|when did i (?:tell you|say) (?:that|this|it)|show (?:me )?(?:the |my )?(?:original memory|evidence)|tumhe kaise pata|maine kab bataya(?: tha)?|तुम्हें कैसे पता|मैंने कब बताया था")
-        private val takePhoto = Regex("(?:please )?(?:remember this(?: photo)?|(?:take|capture|remember|save) (?:a |this )?(?:photo|picture)(?: and remember it)?|what (?:objects )?can you see|yeh? yaad rakho|इसे याद रखो|फोटो लो)")
+        private val takePhoto = Regex("""(?:^remember this(?: photo)?$|\b(?:take|click|capture|snap|shoot|remember|save) (?:a |the |this |one |ek |my )?(?:photo|picture|pic|snap|image|snapshot)\b|what (?:objects?|items?|things?) (?:can|do) you see|what (?:can|do) you see|what (?:objects?|items?|things?|is|are) (?:is |are )?(?:in front of|before|near) me|(?:photo|pic|picture) (?:khicho|khincho|lo|le lo|click karo|kheecho)|samne kya hai|saamne kya hai|^yeh? yaad rakho$|इसे याद रखो|फोटो (?:लो|खींचो)|सामने क्या है)""")
         private val about = Regex("(?:show me |find )?(?:all )?(?:my )?memories about (.+)")
         private val changed = Regex("what (?:did i change|changed)(?: today| yesterday| this week)?")
         private val sighting = Regex("(?:have you seen|did you see|did you recognise|did you recognize) (.+?)(?: in (?:my |the )?(?:last )?(?:photo|video|picture|recording))?")
